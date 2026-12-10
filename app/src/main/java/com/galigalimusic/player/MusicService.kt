@@ -65,26 +65,8 @@ class MusicService : MediaSessionService() {
                     )
                 )
                 .setAllowCrossProtocolRedirects(true)
-            // AList WebDAV 需要逐请求 Basic 认证：在数据源层按 host 动态注入（设置随时可改）。
             // 底座用 DefaultDataSource（content:// 本地文件也走这里，http 才落到 httpFactory）
-            val routedFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, httpFactory)
-            val authedHttpFactory = androidx.media3.datasource.DataSource.Factory {
-                androidx.media3.datasource.ResolvingDataSource(
-                    routedFactory.createDataSource(),
-                    androidx.media3.datasource.ResolvingDataSource.Resolver { dataSpec ->
-                        val host = dataSpec.uri.host ?: return@Resolver dataSpec
-                        val alistHost = runCatching {
-                            java.net.URI(com.galigalimusic.data.remote.ExternalSources.getUrl(this@MusicService)).host
-                        }.getOrNull()
-                        if (host != alistHost || alistHost == null) return@Resolver dataSpec
-                        val auth = com.galigalimusic.data.remote.ExternalSources.authHeaders(this@MusicService)
-                        if (auth.isEmpty()) return@Resolver dataSpec
-                        dataSpec.buildUpon()
-                            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + auth)
-                            .build()
-                    },
-                )
-            }
+            val authedHttpFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, httpFactory)
             // 播放内容落盘缓存：本地识别直接读缓存不重复下载；缓存键 = bvid|cid（与直链无关）
             val dataSourceFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(MediaCache.get(applicationContext))

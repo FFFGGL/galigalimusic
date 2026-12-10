@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- 用户可自填 AList/WebDAV 服务器地址，常见为局域网 http://IP:端口，需允许明文流量。 -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- 默认禁止明文流量；如自建 http 源需要，可在此按域名单独放行。 -->
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

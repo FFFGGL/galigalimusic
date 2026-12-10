@@ -4,6 +4,29 @@
 
 ---
 
+## v1.6.0（versionCode 16）
+
+**移除网盘功能（AList / WebDAV）**
+
+### 移除
+- **AList 网盘**：删除 AList 浏览页、AList 音源、首页「AList」快捷入口、设置页「AList 网盘（WebDAV）」配置组。
+- **WebDAV 云端备份**：删除 WebDAV 客户端、备份配置、每周自动备份 Worker、设置页「云端备份（WebDAV）」整组。
+- 应用启动不再注册备份 Worker。
+
+### 保留
+- **本地音乐**（手机本地音频扫描与播放）完整保留。
+- **歌单 JSON 导出/导入**：仍可通过系统文件选择器导出备份、导入恢复（不依赖网盘）。
+- 外部歌单导入的直链音频（ext:http/https）仍可直接播放，改由新的 `DirectUrlMusicSource` 处理。
+
+### 安全
+- `network_security_config` 由「全局允许明文流量」收紧为 **默认禁止**，
+  原先放开是为了自建 AList 局域网 http，现已无此需求。
+
+### 版本差异
+- versionCode 15 → 16，versionName 1.5.7 → 1.6.0。
+- 无数据库 schema 变更，可直接覆盖升级；已保存的 AList/WebDAV 配置不再使用（残留 prefs 不影响）。
+
+---
 ## v1.5.7（versionCode 15）
 
 **通知栏/锁屏：切集按钮 + 锁屏歌词**

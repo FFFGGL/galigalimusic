@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
@@ -146,7 +145,6 @@ fun HomeScreen(
             QuickCard(Icons.Rounded.Search, "B站搜索", Modifier.weight(1f)) { onNavigate("search") }
             QuickCard(Icons.Rounded.History, "历史", Modifier.weight(1f)) { onNavigate("history") }
             QuickCard(Icons.Rounded.Folder, "本地", Modifier.weight(1f)) { onNavigate("local") }
-            QuickCard(Icons.Rounded.CloudQueue, "AList", Modifier.weight(1f)) { onNavigate("alist") }
         }
         Spacer(Modifier.height(20.dp))
 

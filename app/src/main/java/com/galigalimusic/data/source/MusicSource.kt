@@ -4,15 +4,13 @@ import android.content.Context
 import android.net.Uri
 import com.galigalimusic.data.remote.BiliSession
 import com.galigalimusic.data.remote.BilibiliApi
-import com.galigalimusic.data.remote.ExternalSources
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
 /**
  * 统一音源接口。
  *
- * bvid 是业务主键：B 站为 BV 号；本地为 local:<path|content-uri|file-uri>；
- * AList 为 alist:<WebDAV 相对路径>。
+ * bvid 是业务主键：B 站为 BV 号；本地为 local:<path|content-uri|file-uri>。
  */
 interface MusicSource {
     val id: String
@@ -31,7 +29,7 @@ class BiliMusicSource : MusicSource {
     override val label: String = "Bilibili"
 
     override fun handles(bvid: String): Boolean =
-        !LocalMusicSource.matches(bvid) && !AListMusicSource.matches(bvid)
+        !LocalMusicSource.matches(bvid)
 
     override suspend fun resolve(bvid: String, cid: Long, qn: Int?): String {
         if (!handles(bvid)) return ""
@@ -85,41 +83,21 @@ class LocalMusicSource : MusicSource {
     }
 }
 
-/** AList 音源：把 alist:<相对路径> 拼到已配置的 WebDAV 根地址。 */
-class AListMusicSource(
-    private val contextProvider: () -> Context? = { SourceContext.current() },
-) : MusicSource {
-    override val id: String = "alist"
-    override val label: String = "AList"
+/** 直链音源：直接播放 ext:http(s):// 形式的绝对地址（外部歌单导入的直链）。 */
+class DirectUrlMusicSource : MusicSource {
+    override val id: String = "direct"
+    override val label: String = "直链"
 
     override fun handles(bvid: String): Boolean = matches(bvid)
 
     override suspend fun resolve(bvid: String, cid: Long, qn: Int?): String {
         if (!handles(bvid)) return ""
-        val path = when {
-            bvid.startsWith(PREFIX) -> bvid.removePrefix(PREFIX)
-            bvid.startsWith("ext:http://") || bvid.startsWith("ext:https://") -> bvid.removePrefix("ext:")
-            else -> return ""
-        }.trim()
-        if (path.isEmpty()) return ""
-        if (path.startsWith("http://") || path.startsWith("https://")) return path
-
-        val context = contextProvider() ?: return ""
-        if (!ExternalSources.isConfigured(context)) return ""
-
-        val base = ExternalSources.davBase(context).trimEnd('/')
-        if (base.isEmpty()) return ""
-        val encodedPath = path.split('/').joinToString("/") { segment -> Uri.encode(segment) }
-        return base + "/" + encodedPath.trimStart('/')
+        return bvid.removePrefix("ext:").trim()
     }
 
     companion object {
-        const val PREFIX: String = "alist:"
-
         fun matches(bvid: String): Boolean =
-            bvid.startsWith(PREFIX) ||
-                bvid.startsWith("ext:http://") ||
-                bvid.startsWith("ext:https://")
+            bvid.startsWith("ext:http://") || bvid.startsWith("ext:https://")
     }
 }
 

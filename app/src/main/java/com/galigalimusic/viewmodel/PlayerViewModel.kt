@@ -1118,7 +1118,7 @@ class PlayerViewModel(
 
     /** 从历史续播：cid 精确还原到当时听的分P；标题形如「视频标题 · P2 F 6-10」，解析还原分P 标签 */
     fun playFromHistory(item: HistoryEntity) {
-        // 外部音源（本地文件/AList）在历史里以 ext:<uri> 存 bvid，回放走免解析直连
+        // 外部音源（本地文件）在历史里以 ext:<uri> 存 bvid，回放走免解析直连
         if (item.bvid.startsWith("ext:")) {
             playExternal(
                 uri = item.bvid.removePrefix("ext:"),
@@ -1144,7 +1144,7 @@ class PlayerViewModel(
     }
 
     /**
-     * 播放外部音源（本地文件 / AList 网盘）。
+     * 播放外部音源（本地文件）。
      * bvid 以 "ext:<uri>" 形式进历史与当前态，不触发任何 B 站解析；
      * 歌词优先 whisper 缓存，其次 LRCLIB 按标题/作者匹配，失败静默。
      */

@@ -290,7 +290,7 @@ fun PlayerScreen(
                 }
                 val playMode by playerVm.playMode.collectAsState()
                 var downloadMessage by remember { mutableStateOf("") }
-                // 外部音源（本地/AList）没有 B 站直链，无离线下载概念
+                // 外部音源（本地文件）没有 B 站直链，无离线下载概念
                 if (cur?.bvid?.startsWith("ext:") != true) {
                     IconButton(onClick = { playerVm.downloadCurrent { downloadMessage = it } }) {
                         Text("↓", color = cs.primary, style = MaterialTheme.typography.titleMedium)
@@ -563,7 +563,7 @@ fun RecognizeButton(
                 modifier = Modifier.clickable(enabled = !busy && canRecognize) { onClick() },
             ) {
                 Text(
-                    if (!canRecognize) "本地/网盘音源暂不支持识别" else if (busy) "识别中…" else "🎤 本地识别生成歌词",
+                    if (!canRecognize) "本地音源暂不支持识别" else if (busy) "识别中…" else "🎤 本地识别生成歌词",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )

@@ -51,7 +51,6 @@ import com.galigalimusic.player.MusicService
 import com.galigalimusic.ui.components.MiniPlayer
 import com.galigalimusic.ui.screens.DownloadsScreen
 import com.galigalimusic.ui.screens.LocalMusicScreen
-import com.galigalimusic.ui.screens.AListScreen
 import com.galigalimusic.ui.screens.HistoryScreen
 import com.galigalimusic.ui.screens.HomeScreen
 import com.galigalimusic.ui.screens.LyricsScreen
@@ -106,10 +105,6 @@ class MainActivity : ComponentActivity() {
 
         // 追更提醒：注册周期检查（首次安装即注册，无订阅时自动空转）
         UpdateCheckWorker.schedule(applicationContext)
-        // WebDAV 自动备份：仅在用户开启时注册（Worker 内还有一道守卫）
-        if (com.galigalimusic.data.remote.WebDavPrefs.autoBackup(applicationContext)) {
-            com.galigalimusic.work.BackupWorker.schedule(applicationContext)
-        }
 
         // 绑定前台播放服务（自定义 action，避免与系统媒体会话绑定冲突）。
         // 注意不能用 startForegroundService()：MediaSessionService 只在真正开始播放时
@@ -311,16 +306,6 @@ private fun AppRoot(db: AppDatabase, repo: MusicRepository, playerVm: PlayerView
             }
             composable("local") {
                 LocalMusicScreen(playerVm, onBack = { navController.popBackStack() })
-            }
-            composable("alist") {
-                AListScreen(
-                    playerVm,
-                    onBack = { navController.popBackStack() },
-                    onToast = toast,
-                    onOpenSettings = {
-                        navController.navigate("settings") { launchSingleTop = true }
-                    },
-                )
             }
             }
     }

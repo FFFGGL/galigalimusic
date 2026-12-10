@@ -45,7 +45,7 @@ class SourceRegistry(
     companion object {
         fun defaultSources(): List<MusicSource> = listOf(
             LocalMusicSource(),
-            AListMusicSource(),
+            DirectUrlMusicSource(),
             BiliMusicSource(),
         )
     }

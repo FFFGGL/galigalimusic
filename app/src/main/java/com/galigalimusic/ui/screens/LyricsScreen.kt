@@ -290,7 +290,7 @@ fun LyricsScreen(
                         )
                     }
 
-                    // 分P 选集：仅多 P 内容显示（单P/本地/AList 无意义）
+                    // 分P 选集：仅多 P 内容显示（单P/本地无意义）
                     if (pages.size > 1) {
                         IconButton(onClick = { showPages = true }) {
                             Icon(
