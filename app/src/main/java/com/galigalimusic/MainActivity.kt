@@ -186,17 +186,12 @@ private fun AppRoot(db: AppDatabase, repo: MusicRepository, playerVm: PlayerView
     // 播放页与整页歌词均为沉浸路由：隐藏迷你条与底部导航
     val immersive = route == "player" || route == "lyrics"
 
-    // 全面屏：沉浸页隐藏状态栏与导航栏（下滑/上滑临时唤出），其余页面恢复显示。
-    androidx.compose.runtime.LaunchedEffect(immersive) {
+    // 全面屏 = edge-to-edge（内容铺到系统栏之下），但状态栏与导航栏保持可见。
+    // 这里只做一次兜底 show：防止其他页面/系统状态把它藏起来。
+    androidx.compose.runtime.LaunchedEffect(Unit) {
         val act = context as? android.app.Activity ?: return@LaunchedEffect
-        val controller = androidx.core.view.WindowInsetsControllerCompat(act.window, act.window.decorView)
-        if (immersive) {
-            controller.systemBarsBehavior =
-                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
+        androidx.core.view.WindowInsetsControllerCompat(act.window, act.window.decorView)
+            .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
     }
 
     // 方案 B：封面动态取色 —— 当前播放封面变化时提取主色并驱动全局主题
