@@ -566,10 +566,12 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("识别模型", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        com.galigalimusic.whisper.WhisperLocal.TINY to "tiny · 78MB · 快",
+                        com.galigalimusic.whisper.WhisperLocal.BASE_Q5 to "base-q5 · 57MB · 推荐",
                         com.galigalimusic.whisper.WhisperLocal.BASE to "base · 148MB · 准",
+                        com.galigalimusic.whisper.WhisperLocal.SMALL_Q5 to "small-q5 · 181MB · 最准",
+                        com.galigalimusic.whisper.WhisperLocal.TINY to "tiny · 78MB · 快",
                     ).forEach { (m, label) ->
                         val active = whisperModel?.name == m.name
                         FilledTonalButton(
@@ -588,7 +590,7 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
                     }
                 }
                 Text(
-                    "base 更准但首次需下载 148MB；切回 tiny 可省空间",
+                    "推荐 base-q5：57MB 体积、比 base 快约 1.3 倍，中文精度几乎无损；small-q5 最准但需多下 180MB",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

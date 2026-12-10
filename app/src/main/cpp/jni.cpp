@@ -33,10 +33,15 @@ Java_com_galigalimusic_whisper_WhisperNative_freeContext(
 }
 
 // 对常驻上下文转写一段 float PCM 样本，返回该段的分段 JSON
+// 对常驻上下文转写一段 float PCM 样本，返回该段的分段 JSON（含词级时间戳）。
+//
+// jPrompt  : 初始提示词（可为空）。中文场景给一句「以下是普通话朗读，含书名与专有名词，
+//            请输出带标点的完整句子」，能显著减少断句与错字。
+// jWords   : 非 0 时额外输出每个 token 的时间戳（t0/t1），供逐字卡拉OK歌词使用。
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_galigalimusic_whisper_WhisperNative_transcribeSamples(
         JNIEnv *env, jobject, jlong ptr, jfloatArray jSamples,
-        jstring jLanguage, jint threads) {
+        jstring jLanguage, jint threads, jstring jPrompt, jboolean jWords) {
     auto *ctx = (whisper_context *) (intptr_t) ptr;
     if (ctx == nullptr) return env->NewStringUTF("{\"error\":\"no context\"}");
     jsize n = env->GetArrayLength(jSamples);
@@ -78,6 +83,22 @@ Java_com_galigalimusic_whisper_WhisperNative_transcribeSamples(
     // 5) 静音/非语音段的阈值：有声书常有几秒空白，
     //    略提高 no_speech 阈值可减少在纯静音上「幻听」出假句子。
     p.no_speech_thold = 0.6f;
+
+    // 6) 词级时间戳：whisper.cpp 的 token 级 t0/t1（厘秒），
+    //    是逐字高亮歌词的唯一可靠来源（段级时间戳只能做到整句）。
+    p.token_timestamps = jWords != JNI_FALSE;
+
+    // 7) 初始提示词：中文有声书/歌词场景明显提升标点与专有名词命中率。
+    //    注意提示词只影响解码倾向，不会把内容写进结果。
+    std::string promptStr;
+    if (jPrompt != nullptr) {
+        const char *pr = env->GetStringUTFChars(jPrompt, nullptr);
+        if (pr != nullptr) {
+            promptStr = pr;
+            env->ReleaseStringUTFChars(jPrompt, pr);
+        }
+    }
+    p.initial_prompt = promptStr.empty() ? nullptr : promptStr.c_str();
 
     // 语言处理。
     //
@@ -130,7 +151,38 @@ Java_com_galigalimusic_whisper_WhisperNative_transcribeSamples(
                  i ? "," : "", t0, t1);
         out += buf;
         out += esc;
-        out += "\"}";
+        out += "\"";
+
+        // 词级时间戳：把本段的 token 序列一并吐出，Kotlin 侧做逐字高亮与增强 LRC
+        if (p.token_timestamps) {
+            const int nt = whisper_full_n_tokens(ctx, i);
+            out += ",\"tokens\":[";
+            bool first = true;
+            for (int k = 0; k < nt; ++k) {
+                const auto td = whisper_full_get_token_data(ctx, i, k);
+                const char *tt = whisper_full_get_token_text(ctx, i, k);
+                if (tt == nullptr) continue;
+                // 跳过 whisper 的特殊标记（[_BEG_] / [_TT_xx] 等）
+                if (tt[0] == '[' && tt[1] == '_') continue;
+                std::string tokEsc;
+                for (const char *c = tt; *c; ++c) {
+                    if (*c == '"') tokEsc += "\\\"";
+                    else if (*c == '\\') tokEsc += "\\\\";
+                    else if ((unsigned char) *c < 0x20) tokEsc += ' ';
+                    else tokEsc += *c;
+                }
+                if (tokEsc.empty()) continue;
+                char tb[80];
+                snprintf(tb, sizeof(tb), "%s{\"t0\":%" PRId64 ",\"t1\":%" PRId64 ",\"t\":\"",
+                         first ? "" : ",", (int64_t) td.t0 * 10, (int64_t) td.t1 * 10);
+                out += tb;
+                out += tokEsc;
+                out += "\"}";
+                first = false;
+            }
+            out += "]";
+        }
+        out += "}";
     }
     out += "]}";
     return env->NewStringUTF(out.c_str());

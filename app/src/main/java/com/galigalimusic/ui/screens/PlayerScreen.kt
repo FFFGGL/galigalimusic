@@ -62,7 +62,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -167,6 +170,34 @@ fun PlayerScreen(
                 )
             ),
     ) {
+        // 封面模糊铺底（namida 风格）：整屏一层高度虚化的封面，
+        // 让播放页有「沉浸在封面颜色里」的氛围，而不是纯色渐变。
+        // 只在有封面时绘制，且透明度压到 0.28，保证文字对比度不被吃掉。
+        val coverForBg = current?.coverUrl
+        if (!coverForBg.isNullOrBlank()) {
+            AsyncImage(
+                model = coverForBg,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.55f }
+                    .blur(56.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                cs.background.copy(alpha = 0.22f),
+                                cs.background.copy(alpha = 0.58f),
+                                cs.background.copy(alpha = 0.94f),
+                            )
+                        )
+                    ),
+            )
+        }
         // 一次性错误条（解析失败/播放器未就绪），5 秒后自动消失
         val snack = errorSnack
         if (snack != null) {

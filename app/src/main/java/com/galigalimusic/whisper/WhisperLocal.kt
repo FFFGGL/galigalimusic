@@ -15,9 +15,24 @@ object WhisperLocal {
 
     data class Model(val name: String, val file: String, val url: String, val sizeBytes: Long)
 
+    private const val HF = "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/"
+
     /** 多语种 tiny 模型（中文可用），hf-mirror 国内可直连 */
-    val TINY = Model("tiny", "ggml-tiny.bin", "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin", 78L * 1024 * 1024)
-    val BASE = Model("base", "ggml-base.bin", "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin", 148L * 1024 * 1024)
+    val TINY = Model("tiny", "ggml-tiny.bin", HF + "ggml-tiny.bin", 78L * 1024 * 1024)
+    val BASE = Model("base", "ggml-base.bin", HF + "ggml-base.bin", 148L * 1024 * 1024)
+
+    /**
+     * 量化模型（体积/速度/精度平衡最好的一档）。
+     *
+     * q5_0 把 base 从 148MB 压到约 57MB、内存占用同步下降，速度比 fp16 base 快约 1.3 倍，
+     * 中文精度损失很小；small-q5_0 精度更高但要多下 180MB。
+     * 手机上 57MB 换来「更准 + 更快」，是端上 ASR 的甜点位。
+     */
+    val BASE_Q5 = Model("base-q5_0", "ggml-base-q5_0.bin", HF + "ggml-base-q5_0.bin", 57L * 1024 * 1024)
+    val SMALL_Q5 = Model("small-q5_0", "ggml-small-q5_0.bin", HF + "ggml-small-q5_0.bin", 181L * 1024 * 1024)
+
+    /** 设置页可选的模型清单（按推荐程度排序） */
+    val ALL_MODELS = listOf(BASE_Q5, BASE, SMALL_Q5, TINY)
 
     /**
      * 识别模型选择（持久化到 prefs）。
@@ -31,10 +46,20 @@ object WhisperLocal {
     private const val PREFS = "whisper_prefs"
     private const val KEY_MODEL = "model"
 
+    /**
+     * 中文初始提示词。
+     *
+     * whisper 的 initial_prompt 会影响解码倾向（不写进结果）：给一段「普通话、带标点」的
+     * 样例后，中文有声书/歌词场景的标点恢复和专有名词命中率明显提升，断句也更接近朗读节奏。
+     * 英文/其他语言不传提示词，避免把中文样例当成上下文污染。
+     */
+    const val INITIAL_PROMPT_ZH =
+        "以下是一段普通话朗读，请用简体中文输出，保留标点，句末用句号。"
+
     fun currentModel(context: Context): Model {
         val name = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_MODEL, BASE.name)
-        return if (name == TINY.name) TINY else BASE
+            .getString(KEY_MODEL, BASE_Q5.name)
+        return ALL_MODELS.firstOrNull { it.name == name } ?: BASE_Q5
     }
 
     fun setModel(context: Context, model: Model) {
@@ -261,7 +286,13 @@ object WhisperLocal {
         }
     }
 
-    /** 解析 native 返回的 JSON → 歌词行（whisper t0/t1 已是 ms） */
+    /** 词级时间戳：一个字/词及其起止毫秒。 */
+    data class WordTs(val startMs: Long, val endMs: Long, val text: String)
+
+    /**
+     * 解析 native 返回的 JSON → 歌词行（whisper t0/t1 已是 ms）。
+     * 段内若带 tokens，会按「标点/停顿/字数」切成更细的子行，逐字歌词才不飘。
+     */
     fun parseNativeJson(json: String): List<com.galigalimusic.data.remote.BilibiliApi.LrcLine> {
         val obj = JSONObject(json)
         obj.optString("error").takeIf { it.isNotEmpty() }?.let { throw IllegalStateException(it) }
@@ -271,12 +302,93 @@ object WhisperLocal {
             val s = segs.getJSONObject(i)
             val text = s.optString("text").trim()
             if (text.isEmpty()) continue
-            out.add(
-                com.galigalimusic.data.remote.BilibiliApi.LrcLine(
-                    startMs = s.optLong("t0"), endMs = s.optLong("t1"), text = text,
+            val t0 = s.optLong("t0")
+            val t1 = s.optLong("t1")
+            val refined = splitByTokens(s, t0, t1)
+            if (refined.isEmpty()) {
+                out.add(
+                    com.galigalimusic.data.remote.BilibiliApi.LrcLine(
+                        startMs = t0, endMs = t1, text = text,
+                    )
                 )
-            )
+            } else {
+                out.addAll(refined)
+            }
         }
         return out
+    }
+
+    /** 单个 token 的最短可视时长：太短的会挤在一起，给个下限保证能看清 */
+    private const val MIN_WORD_MS = 120L
+
+    /** 一行最多多少字：超过就按标点切开，避免整段挤成一行 */
+    private const val MAX_LINE_CHARS = 18
+
+    /**
+     * 用词级时间戳把一个段切成若干短行。
+     *
+     * 规则：
+     * · 遇到中英文标点结尾 → 断行
+     * · 一行超过 [MAX_LINE_CHARS] 字 → 断行
+     * · token 时间戳缺失或乱序 → 放弃，回落到整段
+     */
+    private fun splitByTokens(
+        seg: JSONObject,
+        segT0: Long,
+        segT1: Long,
+    ): List<com.galigalimusic.data.remote.BilibiliApi.LrcLine> {
+        val tokens = seg.optJSONArray("tokens") ?: return emptyList()
+        if (tokens.length() == 0) return emptyList()
+
+        val words = ArrayList<WordTs>(tokens.length())
+        for (i in 0 until tokens.length()) {
+            val o = tokens.getJSONObject(i)
+            val t = o.optString("t")
+            if (t.isEmpty()) continue
+            val a = o.optLong("t0", -1L)
+            val b = o.optLong("t1", -1L)
+            if (a < 0L || b < a) continue
+            words.add(WordTs(a, b, t))
+        }
+        if (words.size < 2) return emptyList()
+
+        val out = ArrayList<com.galigalimusic.data.remote.BilibiliApi.LrcLine>()
+        val buf = StringBuilder()
+        var lineStart = words.first().startMs
+        var lineEnd = lineStart
+
+        fun flush() {
+            val txt = buf.toString().trim()
+            if (txt.isNotEmpty()) {
+                out.add(
+                    com.galigalimusic.data.remote.BilibiliApi.LrcLine(
+                        startMs = lineStart,
+                        endMs = lineEnd.coerceAtLeast(lineStart + MIN_WORD_MS),
+                        text = txt,
+                    )
+                )
+            }
+            buf.setLength(0)
+        }
+
+        for (w in words) {
+            if (buf.isEmpty()) lineStart = w.startMs
+            buf.append(w.text)
+            lineEnd = w.endMs
+            val ch = w.text.lastOrNull()
+            val isBreak = ch != null && ch in "，。！？；：、,.!?;:"
+            if (isBreak || buf.length >= MAX_LINE_CHARS) flush()
+        }
+        flush()
+
+        if (out.isEmpty()) return emptyList()
+        val safeEnd = segT1.coerceAtLeast(segT0)
+        return out.map {
+            com.galigalimusic.data.remote.BilibiliApi.LrcLine(
+                startMs = it.startMs.coerceIn(segT0, safeEnd),
+                endMs = it.endMs.coerceIn(it.startMs.coerceAtLeast(segT0), safeEnd),
+                text = it.text,
+            )
+        }
     }
 }

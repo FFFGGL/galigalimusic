@@ -694,7 +694,14 @@ class PlayerViewModel(
                             }
                             val t0 = android.os.SystemClock.elapsedRealtime()
                             val json = com.galigalimusic.whisper.WhisperNative
-                                .transcribeSamples(ptr, samples, language, threads)
+                                .transcribeSamples(
+                                    ptr, samples, language, threads,
+                                    prompt = if (language.startsWith("zh")) {
+                                        com.galigalimusic.whisper.WhisperLocal.INITIAL_PROMPT_ZH
+                                    } else "",
+
+                                    words = true,
+                                )
                             val cost = android.os.SystemClock.elapsedRealtime() - t0
                             BiliSession.appendDebug(
                                 "whisper slice: ${cost}ms jsonLen=${json.length} head=${json.take(120)}"
