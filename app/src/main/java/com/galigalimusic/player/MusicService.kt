@@ -27,8 +27,14 @@ class MusicService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private val volumeBoost = VolumeBoostProcessor(1.0f)
-    private val equalizer = EqualizerProcessor()
-    private val delay = DelayProcessor()
+
+    // 均衡器与混响走系统 AudioFX（挂在播放器 audio session 上），不再自建 PCM 处理链：
+    // 自建链在多处理器同时激活时会把 AudioSink 卡死（表现为一直 BUFFERING、进度不动）。
+    private var systemEq: android.media.audiofx.Equalizer? = null
+    private var systemReverb: android.media.audiofx.PresetReverb? = null
+    private var eqBandsDb: FloatArray = FloatArray(10)
+    private var eqOn = false
+    private var reverbName = "关"
 
     inner class LocalBinder : Binder() {
         fun getPlayer(): ExoPlayer = getOrCreatePlayer()
@@ -51,7 +57,7 @@ class MusicService : MediaSessionService() {
                     enableAudioTrackPlaybackParams: Boolean,
                 ): AudioSink =
                     DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(arrayOf(equalizer, delay, volumeBoost))
+                        .setAudioProcessors(arrayOf(volumeBoost))
                         .build()
             }
             // B 站 upos CDN 校验 Referer（缺失 → 403）；跨协议重定向：CDN 常 302 到真实节点
@@ -102,8 +108,52 @@ class MusicService : MediaSessionService() {
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
             player?.playWhenReady = true
+            attachAudioFx()
         }
         return player!!
+    }
+
+    /** 把系统均衡器/混响挂到当前播放会话上；任何失败都只放弃音效，不影响播放。 */
+    private fun attachAudioFx() {
+        val sessionId = runCatching { player?.audioSessionId ?: 0 }.getOrDefault(0)
+        if (sessionId == 0) return
+        runCatching {
+            systemEq?.release()
+            systemEq = android.media.audiofx.Equalizer(0, sessionId).also { eq ->
+                eq.enabled = false
+                applyEqToSystem(eq)
+            }
+        }
+        runCatching {
+            systemReverb?.release()
+            systemReverb = android.media.audiofx.PresetReverb(0, sessionId).also { rv ->
+                rv.enabled = false
+                rv.preset = android.media.audiofx.PresetReverb.PRESET_NONE
+            }
+        }
+    }
+
+    /** 系统均衡器一般只有 5 段：把 10 段折叠成 5 段（相邻两段取均值）。 */
+    private fun applyEqToSystem(eq: android.media.audiofx.Equalizer) {
+        runCatching {
+            val count = eq.numberOfBands.toInt()
+            if (count <= 0) return@runCatching
+            var range = 0
+            runCatching { range = eq.bandLevelRange[1].toInt() }
+            val fold = if (count >= 10) 1 else (10 + count - 1) / count
+            for (band in 0..count - 1) {
+                var sum = 0f
+                var n = 0
+                for (i in 0 until fold) {
+                    val idx = band * fold + i
+                    if (idx < eqBandsDb.size) { sum += eqBandsDb[idx]; n++ }
+                }
+                val db = if (n > 0) sum / n else 0f
+                val level = (db / 12f * range).toInt()
+                    .coerceIn(-range.coerceAtLeast(1), range.coerceAtLeast(1))
+                runCatching { eq.setBandLevel(band.toShort(), level.toShort()) }
+            }
+        }
     }
 
     fun setGain(g: Float) {
@@ -115,23 +165,36 @@ class MusicService : MediaSessionService() {
     }
 
     fun setEqBands(gainsDb: FloatArray) {
-        equalizer.setBands(gainsDb)
+        eqBandsDb = FloatArray(10).also { out ->
+            for (i in 0 until minOf(10, gainsDb.size)) out[i] = gainsDb[i].coerceIn(-12f, 12f)
+        }
+        systemEq?.let { applyEqToSystem(it) }
     }
 
     fun setEqEnabled(enabled: Boolean) {
-        equalizer.setEnabled(enabled)
+        eqOn = enabled
+        runCatching { systemEq?.enabled = enabled }
     }
 
-    fun setDelay(ms: Int, mix: Float, feedback: Float) {
-        delay.setDelay(ms, mix, feedback)
-    }
+    /** 保留旧签名：延迟/反馈参数由预设决定，这里只做占位以兼容调用方。 */
+    fun setDelay(ms: Int, mix: Float, feedback: Float) = Unit
 
-    fun setDelay(ms: Long, mix: Float, feedback: Float) {
-        delay.setDelay(ms.toInt(), mix, feedback)
-    }
+    fun setDelay(ms: Long, mix: Float, feedback: Float) = Unit
 
     fun setReverbPreset(preset: String) {
-        delay.setReverbPreset(preset)
+        reverbName = preset
+        val mapped = when (preset) {
+            "大厅" -> android.media.audiofx.PresetReverb.PRESET_LARGEROOM
+            "剧场" -> android.media.audiofx.PresetReverb.PRESET_MEDIUMROOM
+            "回声" -> android.media.audiofx.PresetReverb.PRESET_PLATE
+            else -> android.media.audiofx.PresetReverb.PRESET_NONE
+        }
+        runCatching {
+            systemReverb?.let { rv ->
+                rv.preset = mapped
+                rv.enabled = mapped != android.media.audiofx.PresetReverb.PRESET_NONE
+            }
+        }
     }
 
     /** 供 UI/VM 直读播放器状态（同进程，简单可靠） */

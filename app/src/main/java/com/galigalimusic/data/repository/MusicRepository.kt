@@ -66,6 +66,15 @@ class MusicRepository(private val db: AppDatabase) {
         return url
     }
 
+    /** 让某个曲目的解析缓存失效：直链被 CDN 断流或过期时，重新解析才能拿到新地址。 */
+    fun invalidateResolved(bvid: String, cid: Long) {
+        runCatching {
+            resolvedUrlCache.invalidate(bvid, cid, null)
+            resolvedUrlCache.invalidate(bvid, cid, 64)
+            resolvedUrlCache.invalidate(bvid, cid, 32)
+        }
+    }
+
     fun history() = db.historyDao().observeHistory()
 
     /** 外部音源（本地/AList）直接写历史，不走 B 站解析 */

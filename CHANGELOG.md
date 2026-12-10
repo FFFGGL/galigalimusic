@@ -63,6 +63,10 @@
 
 ### 版本差异
 - versionCode 7 → 8，versionName 1.4.1 → 1.5.0。
+- **音效实现改为系统 AudioFX**：均衡器与混响改走 `android.media.audiofx`（挂在播放器 audio session），
+  不再自建 PCM 处理链 —— 原实现多处理器同时激活会把 AudioSink 卡死，表现为一直 BUFFERING、进度不动、点播放没反应。
+- **跳过静音加保护**：仅在已 READY、已播放且有前瞻缓冲时生效，每曲最多 3 次，杜绝把网络缓冲误判成静音。
+- **缓冲停滞自愈**：卡在 BUFFERING 且进度 12 秒不动时，自动作废直链缓存重新取流并跳回原进度。
 - 新增权限：`SYSTEM_ALERT_WINDOW`（悬浮歌词，需用户手动授权）。
 - 数据库版本 Room v8，无 schema 变更，可直接覆盖升级。
 - 依赖要求不变：JDK 17、NDK 27.1.12297006、CMake 3.22.1。

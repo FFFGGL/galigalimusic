@@ -127,6 +127,11 @@ class PlayerViewModel(
     private var endedHandled = false
     private var lastStuckPos = -1L
     private var lastStuckAt = 0L
+    private var skipTrackKey = ""
+    private var skipCountInTrack = 0
+    private var bufferStallPos = -1L
+    private var bufferStallAt = 0L
+    private var bufferStallRetried = false
 
     // ===== 倍速播放 =====
     companion object {
@@ -407,6 +412,50 @@ class PlayerViewModel(
                         ) {
                             errorRetryKey = null
                         }
+
+                        // 缓冲停滞自愈：卡在 BUFFERING 且进度 12 秒不动时，作废解析缓存重新取流续播。
+                        // B 站 CDN 断流后旧直链会一直等数据，不会报错，用户看到的就是"点不动"。
+                        val bufferingNow =
+                            player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                        if (bufferingNow) {
+                            if (bufferStallPos != player.currentPosition) {
+                                bufferStallPos = player.currentPosition
+                                bufferStallAt = System.currentTimeMillis()
+                                bufferStallRetried = false
+                            } else if (!bufferStallRetried &&
+                                System.currentTimeMillis() - bufferStallAt > 12_000L
+                            ) {
+                                bufferStallRetried = true
+                                val stuckCur = _current.value
+                                if (stuckCur != null && !_resolving.value &&
+                                    stuckCur.bvid.isNotEmpty() && !stuckCur.bvid.startsWith("ext:")
+                                ) {
+                                    val resumeAt = _playback.value.positionMs
+                                    _resolving.value = true
+                                    viewModelScope.launch {
+                                        runCatching {
+                                            repo.invalidateResolved(stuckCur.bvid, stuckCur.cid)
+                                            val resolved = repo.resolveAndRecord(
+                                                stuckCur.bvid, stuckCur.cid, stuckCur.title,
+                                                stuckCur.author, stuckCur.coverUrl,
+                                                (_playback.value.durationMs / 1000).toInt(),
+                                                qn = effectiveAudioQn(),
+                                            )
+                                            svc.playUrl(
+                                                resolved.url, stuckCur.title, stuckCur.author,
+                                                stuckCur.coverUrl,
+                                                "${stuckCur.bvid}|${stuckCur.cid}",
+                                            )
+                                            svc.seekTo(resumeAt)
+                                        }
+                                        _resolving.value = false
+                                    }
+                                }
+                            }
+                        } else {
+                            bufferStallPos = -1L
+                            bufferStallRetried = false
+                        }
                     }
                 } else {
                     _playback.value = Playback(isPlaying = _isPlaying.value)
@@ -449,20 +498,38 @@ class PlayerViewModel(
                     resumeAccumMs = 0
                 }
 
-                // 跳过静音：播放中进度停滞 8 秒且剩余足够时前进 5 秒
-                if (skipSilenceFlag && svc != null &&
-                    svc.currentPlayer().playbackState == androidx.media3.common.Player.STATE_READY &&
-                    svc.currentPlayer().isPlaying && _playback.value.durationMs > 0L
-                ) {
-                    val pos = svc.currentPlayer().currentPosition
-                    if (pos == lastStuckPos) {
-                        if (System.currentTimeMillis() - lastStuckAt > 8000L && pos + 5000L < _playback.value.durationMs) {
-                            svc.seekTo(pos + 5000L)
+                // 跳过静音：只有「确实有缓冲数据、播放器已 READY、进度却不动」才前进，
+                // 否则会把网络缓冲误判成静音，反复 seek 导致整首卡在 BUFFERING。
+                if (skipSilenceFlag && svc != null && _playback.value.durationMs > 0L) {
+                    val player = svc.currentPlayer()
+                    val pos = player.currentPosition
+                    val buffered = player.bufferedPosition
+                    val trackKey = "${_current.value?.bvid}|${_current.value?.cid}"
+                    if (trackKey != skipTrackKey) {
+                        skipTrackKey = trackKey
+                        skipCountInTrack = 0
+                        lastStuckPos = -1L
+                        lastStuckAt = 0L
+                    }
+                    val ready = player.playbackState == androidx.media3.common.Player.STATE_READY &&
+                        player.isPlaying
+                    val hasAhead = buffered > pos + 6000L
+                    if (ready && hasAhead && pos > 0L && skipCountInTrack < 3) {
+                        if (pos == lastStuckPos) {
+                            if (System.currentTimeMillis() - lastStuckAt > 8000L &&
+                                pos + 5000L < _playback.value.durationMs
+                            ) {
+                                skipCountInTrack++
+                                player.seekTo(pos + 5000L)
+                                lastStuckAt = System.currentTimeMillis()
+                                lastStuckPos = -1L
+                            }
+                        } else {
+                            lastStuckPos = pos
                             lastStuckAt = System.currentTimeMillis()
                         }
                     } else {
-                        lastStuckPos = pos
-                        lastStuckAt = System.currentTimeMillis()
+                        lastStuckPos = -1L
                     }
                 }
 
