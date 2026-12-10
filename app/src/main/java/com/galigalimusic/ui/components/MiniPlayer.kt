@@ -32,12 +32,22 @@ fun MiniPlayer(
     val playback by playerVm.playback.collectAsState()
     val cur = current ?: return
 
+    // namida 风格：迷你条做成「悬浮圆角卡片」，左右留白 + 全圆角 + 阴影，
+    // 不再是贴边的直角条。外层 Box 负责留白，卡片本身负责视觉。
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onExpand),
     ) {
         Column {
@@ -100,10 +110,13 @@ fun MiniPlayer(
                 progress = { fraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp),
+                    .height(2.dp)
+                    .padding(horizontal = 12.dp),
                 trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.15f),
                 color = MaterialTheme.colorScheme.primary,
             )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
         }
+    }
     }
 }

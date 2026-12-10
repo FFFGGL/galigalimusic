@@ -1290,12 +1290,20 @@ private fun PlayerBottomSection(
             ?: if (playback.durationMs > 0) {
                 (playback.positionMs.toFloat() / playback.durationMs).coerceIn(0f, 1f)
             } else 0f
-        Slider(
-            value = sliderValue,
-            onValueChange = onSeekingChange,
-            onValueChangeFinished = onSeekCommit,
-            modifier = Modifier.fillMaxWidth(),
+        // namida 风格波形进度条（伪波形，按曲目 seed 稳定生成；拖动/点按可 seek）
+        com.galigalimusic.ui.components.WaveformSeekBar(
+            progress = sliderValue,
+            seed = (currentForRecognize?.bvid ?: "") + "|" + (currentForRecognize?.cid ?: 0L),
             enabled = playback.durationMs > 0,
+            onSeekPreview = { f ->
+                if (playback.durationMs > 0) onSeekingChange(f)
+            },
+            onSeekCommit = { f ->
+                if (playback.durationMs > 0) {
+                    onSeekingChange(f)
+                    onSeekCommit()
+                }
+            },
         )
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
