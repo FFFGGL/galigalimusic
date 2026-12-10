@@ -12,6 +12,40 @@
 
 static std::atomic<float> g_progress{0.f};
 
+// whisper 的 token 是按 BPE 切的，一个汉字可能被拆成两三个 token，
+// 单个 token 的 UTF-8 字节流可能是「半个字符」（例如 \347\272）。
+// 直接把这些字节塞给 NewStringUTF 会触发
+//   JNI DETECTED ERROR: input is not valid Modified UTF-8
+// 并让整个进程 SIGABRT。这里只复制「完整的 UTF-8 序列」，
+// 不完整的尾字节直接丢弃（下一个 token 会有后续字节，拼不出字也不影响整句文本）。
+static void appendValidUtf8(std::string &out, const char *s) {
+    const unsigned char *p = (const unsigned char *) s;
+    while (*p) {
+        unsigned char c = *p;
+        int len = 0;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else { p++; continue; }   // 非法起始字节，跳过
+
+        // 检查后续字节是否齐全且都是 10xxxxxx
+        bool ok = true;
+        for (int i = 1; i < len; ++i) {
+            if (p[i] == 0 || (p[i] & 0xC0) != 0x80) { ok = false; break; }
+        }
+        if (!ok || len == 1) {
+            if (len == 1) out += (char) c;
+            p += 1;
+            continue;
+        }
+        // 控制字符替换成空格，避免 JSON 里出现裸控制符
+        if (len == 1 && c < 0x20) { out += ' '; p++; continue; }
+        out.append((const char *) p, len);
+        p += len;
+    }
+}
+
 static void progress_cb(struct whisper_context *, struct whisper_state *, int progress, void *) {
     g_progress.store(progress / 100.0f);
 }
@@ -139,8 +173,11 @@ Java_com_galigalimusic_whisper_WhisperNative_transcribeSamples(
         int64_t t0 = whisper_full_get_segment_t0(ctx, i) * 10;
         int64_t t1 = whisper_full_get_segment_t1(ctx, i) * 10;
         const char *text = whisper_full_get_segment_text(ctx, i);
+        // 先过 UTF-8 清洗（whisper 偶尔吐出半截汉字），再转义 JSON 特殊字符
+        std::string cleanSeg;
+        appendValidUtf8(cleanSeg, text);
         std::string esc;
-        for (const char *c = text; *c; ++c) {
+        for (const char *c = cleanSeg.c_str(); *c; ++c) {
             if (*c == '"') esc += "\\\"";
             else if (*c == '\\') esc += "\\\\";
             else if ((unsigned char) *c < 0x20) esc += ' ';
@@ -164,8 +201,10 @@ Java_com_galigalimusic_whisper_WhisperNative_transcribeSamples(
                 if (tt == nullptr) continue;
                 // 跳过 whisper 的特殊标记（[_BEG_] / [_TT_xx] 等）
                 if (tt[0] == '[' && tt[1] == '_') continue;
+                std::string cleanTok;
+                appendValidUtf8(cleanTok, tt);
                 std::string tokEsc;
-                for (const char *c = tt; *c; ++c) {
+                for (const char *c = cleanTok.c_str(); *c; ++c) {
                     if (*c == '"') tokEsc += "\\\"";
                     else if (*c == '\\') tokEsc += "\\\\";
                     else if ((unsigned char) *c < 0x20) tokEsc += ' ';

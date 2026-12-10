@@ -29,6 +29,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -126,6 +127,13 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
 
     // 本地识别模型 / 语言（持久化在 whisper_prefs）
     var whisperModel by remember { mutableStateOf(com.galigalimusic.whisper.WhisperLocal.currentModel(context)) }
+    // 模型管理状态：占用空间 / 正在下载的模型名 / 进度 / 取消标记 / 提示
+    var modelUsedBytes by remember { mutableStateOf(com.galigalimusic.whisper.WhisperLocal.totalUsedBytes(context)) }
+    var busyModelName by remember { mutableStateOf<String?>(null) }
+    var modelProgress by remember { mutableStateOf(0) }
+    var cancelModelDownload by remember { mutableStateOf(false) }
+    var modelMsg by remember { mutableStateOf("") }
+    val onModelMsg: (String) -> Unit = { modelMsg = it }
     var whisperLang by remember { mutableStateOf(com.galigalimusic.whisper.WhisperLocal.currentLanguage(context)) }
 
     // 检查更新：first = 有新版本时的 release 信息；second = 行内提示文案
@@ -461,35 +469,134 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text("识别模型", style = MaterialTheme.typography.bodyMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        com.galigalimusic.whisper.WhisperLocal.BASE_Q5 to "base-q5 · 57MB · 推荐",
-                        com.galigalimusic.whisper.WhisperLocal.BASE to "base · 148MB · 准",
-                        com.galigalimusic.whisper.WhisperLocal.SMALL_Q5 to "small-q5 · 181MB · 最准",
-                        com.galigalimusic.whisper.WhisperLocal.TINY to "tiny · 78MB · 快",
-                    ).forEach { (m, label) ->
-                        val active = whisperModel?.name == m.name
-                        FilledTonalButton(
-                            onClick = {
-                                com.galigalimusic.whisper.WhisperLocal.setModel(context, m)
-                                whisperModel = m
-                            },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (active) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurface,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                // 模型管理：每个模型一行，显示 已下载/未下载 + 下载/卸载/使用
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("识别模型", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "已占用 ${modelUsedBytes / 1024 / 1024} MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                com.galigalimusic.whisper.WhisperLocal.ALL_MODELS.forEach { m ->
+                    val ready = com.galigalimusic.whisper.WhisperLocal.isModelReady(context, m)
+                    val active = whisperModel?.name == m.name
+                    val busy = busyModelName == m.name
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(m.label, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (ready) "已下载 · 当前${if (active) "使用中" else "未选用"}"
+                                    else "未下载 · 点击下载后即可离线识别",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (ready) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (busy) {
+                                Text("$modelProgress%", style = MaterialTheme.typography.labelSmall)
+                            } else {
+                                if (ready) {
+                                    if (!active) {
+                                        TextButton(onClick = {
+                                            com.galigalimusic.whisper.WhisperLocal.setModel(context, m)
+                                            whisperModel = m
+                                        }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                            Text("使用", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val freed = com.galigalimusic.whisper.WhisperLocal.deleteModel(context, m)
+                                            modelUsedBytes = com.galigalimusic.whisper.WhisperLocal.totalUsedBytes(context)
+                                            // 删的是当前模型 → 自动切到「已下载里第一个」，没有就保持（下次识别会提示重新下载）
+                                            if (whisperModel?.name == m.name) {
+                                                val another = com.galigalimusic.whisper.WhisperLocal.ALL_MODELS
+                                                    .firstOrNull { it.name != m.name && com.galigalimusic.whisper.WhisperLocal.isModelReady(context, it) }
+                                                if (another != null) {
+                                                    com.galigalimusic.whisper.WhisperLocal.setModel(context, another)
+                                                    whisperModel = another
+                                                }
+                                            }
+                                            onModelMsg("已卸载 ${m.label.substringBefore(" ·")}，释放 ${freed / 1024 / 1024}MB")
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    ) { Text("卸载", style = MaterialTheme.typography.labelSmall) }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (busyModelName != null) return@FilledTonalButton
+                                            busyModelName = m.name
+                                            modelProgress = 0
+                                            onModelMsg("")
+                                            scope.launch {
+                                                val ok = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    runCatching {
+                                                        com.galigalimusic.whisper.WhisperLocal.downloadModel(
+                                                            context, m,
+                                                            isCancelled = { cancelModelDownload },
+                                                        ) { p ->
+                                                            modelProgress = p
+                                                            scope.launch { }
+                                                        }
+                                                    }
+                                                }
+                                                busyModelName = null
+                                                modelUsedBytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    com.galigalimusic.whisper.WhisperLocal.totalUsedBytes(context)
+                                                }
+                                                ok.onSuccess {
+                                                    com.galigalimusic.whisper.WhisperLocal.setModel(context, m)
+                                                    whisperModel = m
+                                                    onModelMsg("✓ ${m.label.substringBefore(" ·")} 下载完成，已设为当前模型")
+                                                }.onFailure { e ->
+                                                    onModelMsg("✗ 下载失败：${e.message ?: "未知错误"}")
+                                                }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    ) { Text("下载 ${m.sizeMb}MB", style = MaterialTheme.typography.labelSmall) }
+                                }
+                            }
+                        }
+                        if (busy) {
+                            LinearProgressIndicator(
+                                progress = { modelProgress / 100f },
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                            )
+                            TextButton(
+                                onClick = { cancelModelDownload = true },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) { Text("取消", style = MaterialTheme.typography.labelSmall) }
+                        } else {
+                            Text(
+                                m.note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-                Text(
-                    "推荐 base-q5：57MB 体积、比 base 快约 1.3 倍，中文精度几乎无损；small-q5 最准但需多下 180MB",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (modelMsg.isNotEmpty()) {
+                    Text(
+                        modelMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (modelMsg.startsWith("✗")) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Text("识别语言", style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("zh" to "中文", "en" to "English", "ja" to "日本語").forEach { (code, label) ->

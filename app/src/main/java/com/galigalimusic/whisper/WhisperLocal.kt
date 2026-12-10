@@ -13,26 +13,62 @@ import java.util.concurrent.TimeUnit
  */
 object WhisperLocal {
 
-    data class Model(val name: String, val file: String, val url: String, val sizeBytes: Long)
+    /**
+     * 一个可选模型。[urls] 是镜像列表，按顺序尝试（国内优先 hf-mirror，失败回落官方）。
+     * [sizeBytes] 用真实字节数，用于「下载进度 / 已下载判断 / 空间统计」。
+     */
+    data class Model(
+        val name: String,
+        val file: String,
+        val urls: List<String>,
+        val sizeBytes: Long,
+        /** 展示名（设置页按钮文案） */
+        val label: String,
+        /** 一句话说明 */
+        val note: String,
+    ) {
+        val url: String get() = urls.first()
+        val sizeMb: Int get() = (sizeBytes / (1024 * 1024)).toInt()
+    }
 
-    private const val HF = "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/"
+    private const val HF_MIRROR = "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/"
+    private const val HF_OFFICIAL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 
-    /** 多语种 tiny 模型（中文可用），hf-mirror 国内可直连 */
-    val TINY = Model("tiny", "ggml-tiny.bin", HF + "ggml-tiny.bin", 78L * 1024 * 1024)
-    val BASE = Model("base", "ggml-base.bin", HF + "ggml-base.bin", 148L * 1024 * 1024)
+    private fun model(name: String, file: String, sizeBytes: Long, label: String, note: String) =
+        Model(name, file, listOf(HF_MIRROR + file, HF_OFFICIAL + file), sizeBytes, label, note)
 
     /**
-     * 量化模型（体积/速度/精度平衡最好的一档）。
-     *
-     * q5_0 把 base 从 148MB 压到约 57MB、内存占用同步下降，速度比 fp16 base 快约 1.3 倍，
-     * 中文精度损失很小；small-q5_0 精度更高但要多下 180MB。
-     * 手机上 57MB 换来「更准 + 更快」，是端上 ASR 的甜点位。
+     * whisper.cpp 官方只发布 q5_1 量化（没有 q5_0），
+     * 之前写 q5_0 会 404 —— 这是「模型下载失败 HTTP 404」的根因。
      */
-    val BASE_Q5 = Model("base-q5_0", "ggml-base-q5_0.bin", HF + "ggml-base-q5_0.bin", 57L * 1024 * 1024)
-    val SMALL_Q5 = Model("small-q5_0", "ggml-small-q5_0.bin", HF + "ggml-small-q5_0.bin", 181L * 1024 * 1024)
+    val BASE_Q5 = model(
+        "base-q5_1", "ggml-base-q5_1.bin", 59_707_625L,
+        "base-q5 · 57MB · 推荐",
+        "57MB，比 base 快约 1.3 倍，中文精度几乎无损",
+    )
+    val BASE = model(
+        "base", "ggml-base.bin", 147_951_465L,
+        "base · 141MB · 准",
+        "原始 fp16，最稳的基准，体积较大",
+    )
+    val SMALL_Q5 = model(
+        "small-q5_1", "ggml-small-q5_1.bin", 190_085_487L,
+        "small-q5 · 181MB · 最准",
+        "精度最高，长句和人名更准，下载 181MB",
+    )
+    val TINY_Q5 = model(
+        "tiny-q5_1", "ggml-tiny-q5_1.bin", 32_152_673L,
+        "tiny-q5 · 31MB · 最省",
+        "31MB，速度最快，准确率一般",
+    )
+    val TINY = model(
+        "tiny", "ggml-tiny.bin", 77_691_713L,
+        "tiny · 74MB · 快",
+        "原始 fp16 tiny，比 tiny-q5 大但略准",
+    )
 
     /** 设置页可选的模型清单（按推荐程度排序） */
-    val ALL_MODELS = listOf(BASE_Q5, BASE, SMALL_Q5, TINY)
+    val ALL_MODELS = listOf(BASE_Q5, BASE, SMALL_Q5, TINY_Q5, TINY)
 
     /**
      * 识别模型选择（持久化到 prefs）。
@@ -95,18 +131,86 @@ object WhisperLocal {
         return File(dir, model.file)
     }
 
+    /** 模型是否已完整下载（>=90% 真实体积；老版本按估算体积下的也算完整） */
     fun isModelReady(context: Context, model: Model): Boolean {
         val f = modelFile(context, model)
-        return f.exists() && f.length() > model.sizeBytes * 90 / 100
+        return f.exists() && f.length() >= model.sizeBytes * 90 / 100
     }
 
-    /** 下载模型（流式，onProgress 0-100；中断的半截文件下次重下） */
-    fun downloadModel(context: Context, model: Model, onProgress: (Int) -> Unit): File {
+    /** 已下载模型占用的字节数；未下载返回 0 */
+    fun downloadedBytes(context: Context, model: Model): Long {
+        val f = modelFile(context, model)
+        return if (f.exists() && f.length() >= model.sizeBytes * 90 / 100) f.length() else 0L
+    }
+
+    /** 是否存在任何残留（含下载一半的 .part），用于「删除」按钮的可用判断 */
+    fun hasAnyFile(context: Context, model: Model): Boolean {
+        val f = modelFile(context, model)
+        val part = File(f.parentFile, f.name + ".part")
+        return f.exists() || part.exists()
+    }
+
+    /** 删除某个模型的全部文件（模型本体 + 未完成的 .part）。返回释放的字节数。 */
+    fun deleteModel(context: Context, model: Model): Long {
+        val f = modelFile(context, model)
+        val part = File(f.parentFile, f.name + ".part")
+        var freed = 0L
+        if (part.exists()) { freed += part.length(); part.delete() }
+        if (f.exists()) { freed += f.length(); f.delete() }
+        return freed
+    }
+
+    /** 所有模型占用总字节数（含 .part） */
+    fun totalUsedBytes(context: Context): Long {
+        var total = 0L
+        for (m in ALL_MODELS) {
+            val f = modelFile(context, m)
+            val part = File(f.parentFile, f.name + ".part")
+            if (f.exists()) total += f.length()
+            if (part.exists()) total += part.length()
+        }
+        return total
+    }
+
+    /**
+     * 下载模型：依次尝试各镜像（hf-mirror → huggingface），任一成功即返回。
+     * 流式写 .part，onProgress 0-100；支持 [isCancelled] 中途取消（会保留 .part 供续传语义下次覆盖）。
+     */
+    fun downloadModel(
+        context: Context,
+        model: Model,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Int) -> Unit,
+    ): File {
         val dest = modelFile(context, model)
         val tmp = File(dest.parentFile, dest.name + ".part")
-        val req = Request.Builder().url(model.url).header("User-Agent", "Mozilla/5.0").build()
+        val errors = mutableListOf<String>()
+        var lastError: Throwable? = null
+        for ((idx, url) in model.urls.withIndex()) {
+            try {
+                return downloadFrom(url, tmp, dest, model, isCancelled, onProgress)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                lastError = t
+                errors += "镜像${idx + 1}: ${t.message ?: t.javaClass.simpleName}"
+                if (isCancelled()) throw kotlinx.coroutines.CancellationException("已取消")
+            }
+        }
+        throw IllegalStateException("模型下载失败（${errors.joinToString("；")}）", lastError)
+    }
+
+    private fun downloadFrom(
+        url: String,
+        tmp: File,
+        dest: File,
+        model: Model,
+        isCancelled: () -> Boolean,
+        onProgress: (Int) -> Unit,
+    ): File {
+        val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("模型下载失败 HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} @ $url")
             val body = resp.body ?: throw IllegalStateException("模型下载空响应")
             val total = body.contentLength()
             body.byteStream().use { input ->
@@ -115,6 +219,9 @@ object WhisperLocal {
                     var read: Int
                     var acc = 0L
                     while (input.read(buf).also { read = it } != -1) {
+                        if (isCancelled()) {
+                            throw kotlinx.coroutines.CancellationException("已取消下载")
+                        }
                         output.write(buf, 0, read)
                         acc += read
                         if (total > 0) onProgress((acc * 100 / total).toInt())
@@ -122,9 +229,9 @@ object WhisperLocal {
                 }
             }
         }
-        if (tmp.length() < model.sizeBytes * 50 / 100) {
-            tmp.delete()
-            throw IllegalStateException("模型下载不完整")
+        // 真实体积的 90% 才算完整；不足则保留 .part 方便排查，但报错让上层提示重试
+        if (tmp.length() < model.sizeBytes * 90 / 100) {
+            throw IllegalStateException("下载不完整（${tmp.length() / 1024 / 1024}MB / ${model.sizeMb}MB）")
         }
         if (dest.exists()) dest.delete()
         tmp.renameTo(dest)
