@@ -4,6 +4,26 @@
 
 ---
 
+## v1.5.1（versionCode 9）
+
+**端上 ASR 升级 + namida 风格播放页**
+
+### 本地识别（whisper）
+- **词级时间戳**：JNI 打开 `token_timestamps`，每段额外返回 token 级起止时间，逐字歌词有了可靠时间轴。
+- **中文提示词**：新增 `initial_prompt` 入参，中文识别传「普通话朗读、保留标点」样例，标点恢复与专有名词命中率明显提升；非中文不传，避免污染。
+- **智能断行**：按标点与每行 18 字把 token 流切成短行，最小可视时长 120ms，越界时间自动夹回段内；token 缺失时回落到整段，不丢内容。
+- **量化模型**：新增 base-q5（57MB，比 base 快约 1.3 倍、中文精度几乎无损）与 small-q5（181MB，最准），base-q5 设为默认；模型选择改为 FlowRow 自适应换行。
+- **修复**：`WhisperNative` 的 external 签名与 `jni.cpp` 不一致（新增 prompt/words 参数后未同步），会导致 `UnsatisfiedLinkError`。
+
+### 界面
+- **播放页封面模糊铺底**：整屏一层高度虚化的封面 + 渐变遮罩，从纯色渐变改为「沉浸在封面颜色里」的氛围（参考 namida）。
+
+### 版本差异
+- versionCode 8 → 9，versionName 1.5.0 → 1.5.1。
+- 首次使用本地识别需下载模型：base-q5 约 57MB（默认）、base 148MB、small-q5 181MB、tiny 78MB。
+- 数据库 schema 无变更，可直接覆盖升级。
+
+---
 ## v1.5.0（versionCode 8）
 
 **竞品能力吸纳 + 18 项缺陷修复**
