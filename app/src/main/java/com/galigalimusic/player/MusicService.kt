@@ -279,7 +279,8 @@ class MusicService : MediaSessionService() {
     fun updateLyricLine(line: String?) {
         if (com.galigalimusic.player.LyricLineHolder.current == line) return
         com.galigalimusic.player.LyricLineHolder.current = line
-        // 通知副标题：MIUI / ColorOS 等国产 ROM 的锁屏歌词读的就是媒体通知正文
+        // 锁屏歌词：国产 ROM（ColorOS/MIUI）读的是媒体通知正文，走 onUpdateNotification 刷新即可。
+        // 不用 replaceMediaItem 改 metadata——实测会重置播放位置，代价太大。
         session?.let { runCatching { onUpdateNotification(it) } }
     }
 
