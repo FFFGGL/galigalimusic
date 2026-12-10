@@ -4,6 +4,25 @@
 
 ---
 
+## v1.5.5（versionCode 13）
+
+**全面屏（Edge-to-Edge + 沉浸式全屏）**
+
+### 全局
+- 开启 edge-to-edge：内容绘制到状态栏/导航栏之下，系统栏全透明、深色界面配浅色图标。
+- 主题改为 `android:Theme.Material.NoActionBar` + `windowLayoutInDisplayCutoutMode=shortEdges`，
+  内容可进入刘海/挖孔区域。
+
+### 沉浸页（播放页 / 整页歌词）
+- 进入即隐藏状态栏与导航栏，上滑/下滑可临时唤出（`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`）；
+  退出回其他页面自动恢复。
+- 内容用 `safeDrawingPadding()` 避开状态栏、导航条与挖孔，背景仍铺满整屏。
+
+### 版本差异
+- versionCode 12 → 13，versionName 1.5.4 → 1.5.5。
+- 无数据库变更、无新增权限，可直接覆盖升级。
+
+---
 ## v1.5.4（versionCode 12）
 
 **真实波形 + 频谱可视化器 + 大屏三栏播放页**

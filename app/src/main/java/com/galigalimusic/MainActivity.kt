@@ -12,7 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.History
@@ -78,6 +80,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 全面屏：内容绘制到状态栏/导航栏之下（Android 15 已强制 edge-to-edge，这里兼容 14 及以下）
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        // 系统栏透明 + 深色界面配浅色图标
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         // Cookie 会话先行初始化（BilibiliApi/WbiSigner 的请求都要带 Cookie）
         com.galigalimusic.data.remote.BiliSession.init(applicationContext)
         // 主题设置（动态取色/AMOLED 纯黑/定时）加载持久化值
@@ -172,6 +186,19 @@ private fun AppRoot(db: AppDatabase, repo: MusicRepository, playerVm: PlayerView
     // 播放页与整页歌词均为沉浸路由：隐藏迷你条与底部导航
     val immersive = route == "player" || route == "lyrics"
 
+    // 全面屏：沉浸页隐藏状态栏与导航栏（下滑/上滑临时唤出），其余页面恢复显示。
+    androidx.compose.runtime.LaunchedEffect(immersive) {
+        val act = context as? android.app.Activity ?: return@LaunchedEffect
+        val controller = androidx.core.view.WindowInsetsControllerCompat(act.window, act.window.decorView)
+        if (immersive) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     // 方案 B：封面动态取色 —— 当前播放封面变化时提取主色并驱动全局主题
     val current by playerVm.current.collectAsState()
     val dynamicColor by ThemeEngine.dynamicColor.collectAsState()
@@ -185,6 +212,13 @@ private fun AppRoot(db: AppDatabase, repo: MusicRepository, playerVm: PlayerView
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        // 全面屏：沉浸页（播放/歌词）零 inset，内容铺到状态栏下并自行留内边距；
+        // 其余页面沿用系统栏 inset，避免内容被状态栏/手势条遮住。
+        contentWindowInsets = if (immersive) {
+            androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
+        } else {
+            androidx.compose.foundation.layout.WindowInsets.systemBars
+        },
         bottomBar = {
             if (!immersive) {
                 Column {

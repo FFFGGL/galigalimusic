@@ -24,8 +24,8 @@ android {
         applicationId = "com.galigalimusic.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.5.4"
+        versionCode = 13
+        versionName = "1.5.5"
         ndk {
             // whisper.cpp 只编 arm64（真机），缩短原生编译时间
             abiFilters += "arm64-v8a"

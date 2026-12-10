@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.GaligaliMusic" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 全面屏（edge-to-edge）：
+         系统栏全透明 + 内容延伸到状态栏/导航栏下方；深色界面用浅色图标。
+         shortEdges 让内容进入刘海/挖孔区域，播放页封面铺满整屏。 -->
+    <style name="Theme.GaligaliMusic" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>

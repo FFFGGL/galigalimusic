@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -187,7 +188,12 @@ fun LyricsScreen(
                 )
             ),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // 全面屏：避开状态栏/手势条，背景仍铺满
+                .safeDrawingPadding(),
+        ) {
             // 顶栏：返回 + 曲名/分P（搜索时换成搜索框）
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
