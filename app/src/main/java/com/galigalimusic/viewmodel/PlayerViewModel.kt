@@ -327,6 +327,10 @@ class PlayerViewModel(
     private val _skipSilence = MutableStateFlow(prefs.getBoolean("skip_silence", false))
     val skipSilence: StateFlow<Boolean> = _skipSilence
 
+    /** 心跳协程里读的原始布尔（基元类型不会为 null，避免构造期读 StateFlow 的空指针）。 */
+    @Volatile
+    private var skipSilenceFlag = prefs.getBoolean("skip_silence", false)
+
     init {
         // 进度心跳：500ms 轮询播放器（同进程直读，成本低）；顺带检测「播完」驱动循环/随机切集
         viewModelScope.launch {
@@ -446,7 +450,10 @@ class PlayerViewModel(
                 }
 
                 // 跳过静音：播放中进度停滞 8 秒且剩余足够时前进 5 秒
-                if (_skipSilence.value && svc!!.currentPlayer().isPlaying && _playback.value.durationMs > 0L) {
+                if (skipSilenceFlag && svc != null &&
+                    svc.currentPlayer().playbackState == androidx.media3.common.Player.STATE_READY &&
+                    svc.currentPlayer().isPlaying && _playback.value.durationMs > 0L
+                ) {
                     val pos = svc.currentPlayer().currentPosition
                     if (pos == lastStuckPos) {
                         if (System.currentTimeMillis() - lastStuckAt > 8000L && pos + 5000L < _playback.value.durationMs) {
@@ -1294,6 +1301,7 @@ class PlayerViewModel(
     }
     fun setSkipSilence(on: Boolean) {
         _skipSilence.value = on
+        skipSilenceFlag = on
         prefs.edit().putBoolean("skip_silence", on).apply()
     }
     private fun loadEqBands(): List<Float> {
