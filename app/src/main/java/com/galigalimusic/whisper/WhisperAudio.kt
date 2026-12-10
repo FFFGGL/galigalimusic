@@ -57,6 +57,64 @@ object WhisperAudio {
 
     private const val MIN_LINE_MS = 100L
 
+    // ===== 轻量 VAD（能量法）=====
+    //
+    // 固定 30 秒硬切会把句子从中间切两半：前半句被 whisper 当成完整句、
+    // 后半句重新开头，时间轴整体偏移，逐字高亮也会飘。
+    // 这里在名义切点附近找一段「能量最低」的位置下刀，把切口挪到自然停顿处。
+    // 不做模型推理（Silero-VAD 要额外 ONNX 运行时），纯 PCM 能量，开销可忽略。
+
+    /** 在名义切点之后最多再找多少秒的停顿 */
+    private const val VAD_SEARCH_SEC = 4.0
+
+    /** 判定「可以下刀」的短时 RMS 阈值（PCM 归一化到 1.0；正常说话约 0.03~0.15） */
+    private const val VAD_SILENCE_RMS = 0.012
+
+    /** 低于此 RMS 的整段视为纯静音，直接跳过推理（省时间） */
+    private const val VAD_SKIP_RMS = 0.004
+
+    /** VAD 分析帧长（毫秒） */
+    private const val VAD_FRAME_MS = 20
+
+    /**
+     * 在 [nominal] 附近找一个能量最低的切点。
+     * 搜索范围：名义切点前 0.5 秒 → 数据末尾（最多再多 [VAD_SEARCH_SEC] 秒）。
+     * 找到的最低 RMS ≤ [VAD_SILENCE_RMS] 才采用；否则返回 -1 表示老老实实按名义切点切。
+     */
+    private fun findQuietCut(samples: FloatArray, nominal: Int, rate: Int): Int {
+        if (samples.size <= nominal) return -1
+        val frame = (rate * VAD_FRAME_MS / 1000).coerceAtLeast(1)
+        val from = (nominal - rate / 2).coerceAtLeast(0)
+        var bestIdx = -1
+        var bestRms = Double.MAX_VALUE
+        var i = from
+        while (i + frame <= samples.size) {
+            var sum = 0.0
+            for (k in i until i + frame) {
+                val v = samples[k].toDouble()
+                sum += v * v
+            }
+            val rms = kotlin.math.sqrt(sum / frame)
+            if (rms < bestRms) {
+                bestRms = rms
+                bestIdx = i + frame / 2
+            }
+            i += frame
+        }
+        return if (bestIdx > 0 && bestRms <= VAD_SILENCE_RMS) bestIdx else -1
+    }
+
+    /** 整段 RMS，用于判断「这一段压根没有语音」 */
+    private fun sliceRms(samples: FloatArray): Double {
+        if (samples.isEmpty()) return 0.0
+        var sum = 0.0
+        for (s in samples) {
+            val v = s.toDouble()
+            sum += v * v
+        }
+        return kotlin.math.sqrt(sum / samples.size)
+    }
+
     /**
      * 判断一个文件是否是 MediaExtractor 能解析的容器。
      *
@@ -201,7 +259,21 @@ object WhisperAudio {
             if (untranscribed <= 0) return
             if (!final && untranscribed < sliceSamples) return
             dos.flush() // 先落盘再读
-            val count = if (final) untranscribed.toInt() else sliceSamples.toInt()
+            var count = if (final) untranscribed.toInt() else sliceSamples.toInt()
+            // VAD 切点优化：非末尾段时，在名义切点后最多 VAD_SEARCH_SEC 秒内找一处停顿下刀，
+            // 避免把句子从中间切断（切断会让时间轴整体偏移、逐字高亮飘）。
+            if (!final && untranscribed > sliceSamples) {
+                val extra = (VAD_SEARCH_SEC * OUT_RATE).toInt()
+                val probeLen = minOf(untranscribed.toInt(), sliceSamples.toInt() + extra)
+                val probe = readSlice(pcmFile, 44, sliceStart, probeLen)
+                val cut = findQuietCut(probe, sliceSamples.toInt(), OUT_RATE)
+                if (cut > 0) {
+                    count = cut
+                    debugSink?.invoke(
+                        "vad cut #" + sliceIdx + " nominal=" + sliceSamples + " actual=" + count
+                    )
+                }
+            }
             if (count < OUT_RATE / 2) return // 尾巴不足半秒不识别
             // 解码出的 PCM 能量低到近似静音 → 输入本身有问题（缺容器头/解码失败），
             // 直接抛错而不是把几十段空结果跑完
@@ -214,6 +286,16 @@ object WhisperAudio {
             val from = (sliceStart - overlapSamples).coerceAtLeast(0L)
             val realCount = (count + (sliceStart - from)).toInt()
             val samples = readSlice(pcmFile, 44, from, realCount)
+            // 轻量 VAD 跳过：整段能量低于 VAD_SKIP_RMS 说明这段几乎没人声（长静音、纯伴奏间奏），
+            // 直接跳过推理，只推进游标——省掉一次 15~25 秒的空跑。
+            if (!final) {
+                val rms = sliceRms(samples)
+                if (rms > 0.0 && rms < VAD_SKIP_RMS) {
+                    debugSink?.invoke("vad skip #" + sliceIdx + " rms=" + "%.5f".format(rms))
+                    sliceStart += count
+                    return
+                }
+            }
             // 诊断：仅前 2 段输出 PCM 特征（RMS/峰值），用于排查「静音/解码错位」类失败；
             // 不逐段打印，避免长音频把日志刷爆
             if (debugSink != null && sliceIdx < 2) {
