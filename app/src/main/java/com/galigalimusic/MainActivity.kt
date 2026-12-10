@@ -111,6 +111,9 @@ class MainActivity : ComponentActivity() {
                 PlaybackConnection.service.value = null
             }
         }
+        // 先 startService 再绑定：即使 Activity 被销毁/重建，播放服务也能继续存活；
+        // 真正播放时由 media3 自行 startForeground，不会因未播放触发 5 秒 ANR。
+        startService(intent)
         bindService(intent, serviceConnection!!, BIND_AUTO_CREATE)
 
         // 播放器 VM 提升到 Activity 级：主题动态取色（MainActivity）与各页面共用同一实例
@@ -223,7 +226,14 @@ private fun AppRoot(db: AppDatabase, repo: MusicRepository, playerVm: PlayerView
                 val pid = entry.arguments?.getString("playlistId").orEmpty()
                 PlaylistDetailScreen(db, pid, playerVm, onBack = { navController.popBackStack() }, onToast = toast)
             }
-            composable("search") { SearchScreen(searchVm, playerVm) }
+            composable("search") {
+                SearchScreen(
+                    searchVm,
+                    playerVm,
+                    db,
+                    onOpenSettings = { navController.navigate("settings") { launchSingleTop = true } },
+                )
+            }
             composable("history") {
                 HistoryScreen(
                     db,

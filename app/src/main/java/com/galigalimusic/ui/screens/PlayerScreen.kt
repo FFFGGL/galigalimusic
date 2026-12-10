@@ -6,9 +6,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
@@ -55,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,11 +70,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material3.CircularProgressIndicator
 import coil.compose.AsyncImage
+import com.galigalimusic.data.remote.BiliSession
+import com.galigalimusic.data.remote.BilibiliSocial
 import com.galigalimusic.viewmodel.PlayerViewModel
 import com.galigalimusic.ui.formatMs
 import com.galigalimusic.ui.formatDuration
+import kotlinx.coroutines.launch
 
 /**
  * 全屏播放页（方案 B-②）：强调色氛围背景 + 28dp 圆角封面 + 歌词区 +
@@ -98,6 +115,24 @@ fun PlayerScreen(
     var showQueue by remember { mutableStateOf(false) }
     var showSkipDialog by remember { mutableStateOf(false) }
     var showPages by remember { mutableStateOf(false) }
+    var showSocial by remember { mutableStateOf(false) }
+    // 页面风格：经典 / 沉浸 / 极简（本地 remember，不持久化），控制信息密度与封面大小
+    var pageStyle by remember { mutableStateOf(PlayerStyle.CLASSIC) }
+    // 滚动弹幕：开关 + 透明度 + 当前分P 弹幕池（仅 B 站音源）
+    var danmakuOn by remember { mutableStateOf(false) }
+    var danmakuAlpha by remember { mutableStateOf(0.85f) }
+    var danmakuPool by remember { mutableStateOf<List<BilibiliSocial.DanmakuItem>>(emptyList()) }
+    var danmakuPoolCid by remember { mutableStateOf(0L) }
+    val biliBvid = cur?.bvid.orEmpty()
+    val isBiliTrack = biliBvid.isNotEmpty() && !biliBvid.startsWith("ext:")
+    val danmakuCid = cur?.cid ?: 0L
+    LaunchedEffect(danmakuOn, danmakuCid, isBiliTrack) {
+        if (!danmakuOn || !isBiliTrack || danmakuCid <= 0L) return@LaunchedEffect
+        if (danmakuPoolCid == danmakuCid) return@LaunchedEffect
+        runCatching { BilibiliSocial.danmaku(danmakuCid) }
+            .onSuccess { danmakuPool = it; danmakuPoolCid = danmakuCid }
+            .onFailure { danmakuPool = emptyList(); danmakuPoolCid = danmakuCid }
+    }
 
     // 进页面时与服务对齐（倍速/单曲循环/增益可能在进程重启后丢失）
     LaunchedEffect(Unit) { playerVm.syncState() }
@@ -189,6 +224,16 @@ fun PlayerScreen(
                         tint = if (queue.isNotEmpty()) cs.primary else cs.onSurfaceVariant,
                     )
                 }
+                // B 站互动入口（评论/弹幕/三连）；外部音源不提供
+                if (cur?.bvid?.startsWith("ext:") != true && !cur?.bvid.isNullOrEmpty()) {
+                    IconButton(onClick = { showSocial = true }) {
+                        Icon(
+                            Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = "评论 / 弹幕 / 三连",
+                            tint = cs.onSurfaceVariant,
+                        )
+                    }
+                }
                 // B6 追更：订阅/退订当前合集（已订阅高亮；外部音源不支持）
                 if (cur?.bvid?.startsWith("ext:") != true && !cur?.bvid.isNullOrEmpty()) {
                     val subscribedBvids by playerVm.subscribedBvids.collectAsState()
@@ -241,7 +286,42 @@ fun PlayerScreen(
                 return@Column
             }
 
-            // 单栏布局：封面 → 曲目信息/pills → 歌词 → 进度/控制 → 声音增强条
+            // 右上角快捷区：页面风格切换 + 弹幕开关（外部音源不显示弹幕）
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    color = cs.surfaceContainerHighest,
+                    contentColor = cs.onSurfaceVariant,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable { pageStyle = pageStyle.next() },
+                ) {
+                    Text(
+                        "风格 · ${pageStyle.label()}",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                if (isBiliTrack) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = if (danmakuOn) cs.primary else cs.surfaceContainerHighest,
+                        contentColor = if (danmakuOn) cs.onPrimary else cs.onSurfaceVariant,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable { danmakuOn = !danmakuOn },
+                    ) {
+                        Text(
+                            if (danmakuOn) "弹幕 开" else "弹幕 关",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            // 多形态布局：宽屏（≥840dp）左信息右播放控制，窄屏保持单栏
             val skipHead by playerVm.skipHeadSec.collectAsState()
             val skipTail by playerVm.skipTailSec.collectAsState()
             val pages by playerVm.pages.collectAsState()
@@ -249,27 +329,91 @@ fun PlayerScreen(
                 seeking?.let { f -> playerVm.seekTo((f * playback.durationMs).toLong()) }
                 seeking = null
             }
-            PlayerMainContent(
-                cur = cur,
-                resolving = resolving,
-                cs = cs,
-                playerVm = playerVm,
-                coverSize = 272.dp,
-                onOpenSkipDialog = { showSkipDialog = true },
-                onOpenPages = { showPages = true },
-            )
-            PlayerBottomSection(
-                playerVm = playerVm,
-                playback = playback,
-                cs = cs,
-                seeking = seeking,
-                onSeekingChange = { seeking = it },
-                onSeekCommit = onSeekCommit,
-                boostOn = boostOn,
-                hasHistory = history.isNotEmpty(),
-                onOpenLyrics = onOpenLyrics,
-                lyricHeight = 150.dp,
-            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val wide = this.maxWidth >= 840.dp
+                if (maxWidth >= 840.dp) {
+                  Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        PlayerMainContent(
+                            cur = cur,
+                            resolving = resolving,
+                            cs = cs,
+                            playerVm = playerVm,
+                            coverSize = pageStyle.coverSize(wide = wide),
+                            onOpenSkipDialog = { showSkipDialog = true },
+                            onOpenPages = { showPages = true },
+                            style = pageStyle,
+                            modifier = Modifier.weight(0.92f),
+                        )
+                        PlayerBottomSection(
+                            playerVm = playerVm,
+                            playback = playback,
+                            cs = cs,
+                            seeking = seeking,
+                            onSeekingChange = { seeking = it },
+                            onSeekCommit = onSeekCommit,
+                            boostOn = boostOn,
+                            hasHistory = history.isNotEmpty(),
+                            onOpenLyrics = onOpenLyrics,
+                            lyricHeight = pageStyle.lyricHeight(wide = wide),
+                            style = pageStyle,
+                            modifier = Modifier.weight(1.08f),
+                        )
+                    }
+                    if (danmakuOn && isBiliTrack && danmakuPool.isNotEmpty()) {
+                        DanmakuOverlay(
+                            items = danmakuPool,
+                            positionMs = playback.positionMs,
+                            isPlaying = playback.isPlaying,
+                            alpha = danmakuAlpha,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                  }
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            PlayerMainContent(
+                                cur = cur,
+                                resolving = resolving,
+                                cs = cs,
+                                playerVm = playerVm,
+                                coverSize = pageStyle.coverSize(wide = false),
+                                onOpenSkipDialog = { showSkipDialog = true },
+                                onOpenPages = { showPages = true },
+                                style = pageStyle,
+                            )
+                            PlayerBottomSection(
+                                playerVm = playerVm,
+                                playback = playback,
+                                cs = cs,
+                                seeking = seeking,
+                                onSeekingChange = { seeking = it },
+                                onSeekCommit = onSeekCommit,
+                                boostOn = boostOn,
+                                hasHistory = history.isNotEmpty(),
+                                onOpenLyrics = onOpenLyrics,
+                                lyricHeight = pageStyle.lyricHeight(wide = false),
+                                style = pageStyle,
+                            )
+                        }
+                        // 弹幕层覆盖封面/歌词区域；无手势修饰符，点击穿透到下层控件
+                        if (danmakuOn && isBiliTrack && danmakuPool.isNotEmpty()) {
+                            DanmakuOverlay(
+                                items = danmakuPool,
+                                positionMs = playback.positionMs,
+                                isPlaying = playback.isPlaying,
+                                alpha = danmakuAlpha,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
+                    }
+                }
+            }
             // 弹窗：跳头尾 / 选集 / 队列 / 定时（布局无关，挂主作用域）
             if (showSkipDialog) {
                 SkipHeadTailDialog(
@@ -321,6 +465,21 @@ fun PlayerScreen(
                     onDismiss = { showSleepTimer = false },
                 )
             }
+            if (showSocial) {
+                val socialCur = cur
+                if (socialCur != null && socialCur.bvid.isNotEmpty() && !socialCur.bvid.startsWith("ext:")) {
+                    BiliSocialSheet(
+                        bvid = socialCur.bvid,
+                        cid = socialCur.cid,
+                        title = socialCur.title,
+                        danmakuOn = danmakuOn,
+                        onDanmakuOn = { danmakuOn = it },
+                        danmakuAlpha = danmakuAlpha,
+                        onDanmakuAlpha = { danmakuAlpha = it },
+                        onDismiss = { showSocial = false },
+                    )
+                }
+            }
         }
     }
 }
@@ -337,6 +496,7 @@ fun RecognizeButton(
     msg: String,
     onClick: () -> Unit,
     onCancel: () -> Unit = {},
+    canRecognize: Boolean = true,
 ) {
     val busy = state in setOf(
         com.galigalimusic.viewmodel.PlayerViewModel.RecognizeState.DOWNLOADING_MODEL,
@@ -351,10 +511,10 @@ fun RecognizeButton(
                 color = cs.secondaryContainer,
                 contentColor = cs.onSecondaryContainer,
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.clickable(enabled = !busy) { onClick() },
+                modifier = Modifier.clickable(enabled = !busy && canRecognize) { onClick() },
             ) {
                 Text(
-                    if (busy) "识别中…" else "🎤 本地识别生成歌词",
+                    if (!canRecognize) "本地/网盘音源暂不支持识别" else if (busy) "识别中…" else "🎤 本地识别生成歌词",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
@@ -745,6 +905,7 @@ private fun LyricPanel(
     recognizeMsg: String,
     onRecognize: () -> Unit,
     onCancelRecognize: () -> Unit = {},
+    canRecognize: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -771,6 +932,7 @@ private fun LyricPanel(
                             msg = recognizeMsg,
                             onClick = onRecognize,
                             onCancel = onCancelRecognize,
+                            canRecognize = canRecognize,
                         )
                     }
                 }
@@ -840,6 +1002,7 @@ private fun PlayerMainContent(
     coverSize: androidx.compose.ui.unit.Dp,
     onOpenSkipDialog: () -> Unit,
     onOpenPages: () -> Unit,
+    style: PlayerStyle = PlayerStyle.CLASSIC,
     modifier: Modifier = Modifier,
 ) {
     val pages by playerVm.pages.collectAsState()
@@ -856,14 +1019,26 @@ private fun PlayerMainContent(
     ) {
         // 封面
         Box {
-            AsyncImage(
-                model = cur.coverUrl,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(coverSize)
-                    .clip(RoundedCornerShape(28.dp)),
-                contentScale = ContentScale.Crop,
-            )
+            if (cur.coverUrl.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(coverSize)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(cs.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("♪", style = MaterialTheme.typography.displayMedium, color = cs.primary)
+                }
+            } else {
+                AsyncImage(
+                    model = cur.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(coverSize)
+                        .clip(RoundedCornerShape(28.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
             if (resolving) {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center).size(44.dp),
@@ -880,6 +1055,8 @@ private fun PlayerMainContent(
             textAlign = TextAlign.Center,
             color = cs.onSurface,
         )
+        // 信息密度：极简隐藏作者与操作胶囊；沉浸只保留第一行胶囊
+        if (style != PlayerStyle.MINIMAL) {
         Spacer(Modifier.height(2.dp))
         Text(
             cur.author,
@@ -936,6 +1113,7 @@ private fun PlayerMainContent(
             }
         }
 
+        if (style == PlayerStyle.CLASSIC) {
         // AB 循环 + 跳过头尾 + 字幕偏移/来源（第二行 pills）
         Spacer(Modifier.height(6.dp))
         Row(
@@ -1023,6 +1201,8 @@ private fun PlayerMainContent(
                 }
             }
         }
+        }
+        }
     }
 }
 
@@ -1041,6 +1221,7 @@ private fun PlayerBottomSection(
     hasHistory: Boolean,
     onOpenLyrics: () -> Unit,
     lyricHeight: androidx.compose.ui.unit.Dp,
+    style: PlayerStyle = PlayerStyle.CLASSIC,
     modifier: Modifier = Modifier,
 ) {
     // 歌词区：B 站 AI 字幕优先，随播放居中滚动；点击进整页歌词
@@ -1050,6 +1231,8 @@ private fun PlayerBottomSection(
     val recognizeProgress by playerVm.recognizeProgress.collectAsState()
     val recognizeMsg by playerVm.recognizeMsg.collectAsState()
     val fontScale by playerVm.lyricFontScale.collectAsState()
+    val currentForRecognize by playerVm.current.collectAsState()
+    val canRecognize = (currentForRecognize?.cid ?: 0L) > 0L
 
     Column(modifier = modifier.fillMaxWidth()) {
         Spacer(Modifier.height(14.dp))
@@ -1064,6 +1247,7 @@ private fun PlayerBottomSection(
             recognizeMsg = recognizeMsg,
             onRecognize = { playerVm.recognizeLocally() },
             onCancelRecognize = { playerVm.cancelRecognize() },
+            canRecognize = canRecognize,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(lyricHeight),
@@ -1139,7 +1323,8 @@ private fun PlayerBottomSection(
 
         Spacer(Modifier.weight(1f))
 
-        // 底部常驻「声音增强」状态条
+        // 底部常驻「声音增强」状态条（极简风格隐藏）
+        if (style != PlayerStyle.MINIMAL) {
         Surface(
             color = cs.secondaryContainer,
             contentColor = cs.onSecondaryContainer,
@@ -1161,5 +1346,630 @@ private fun PlayerBottomSection(
                 )
             }
         }
+        }
     }
 }
+
+private enum class SocialTab { COMMENTS, DANMAKU, ACTIONS }
+
+private fun SocialTab.label(): String = when (this) {
+    SocialTab.COMMENTS -> "评论"
+    SocialTab.DANMAKU -> "弹幕"
+    SocialTab.ACTIONS -> "三连"
+}
+
+/**
+ * B 站互动弹层：评论分页、弹幕列表与点赞/收藏/投币。
+ * 外部音源不会打开本弹层；写操作依赖 BiliSession 登录态与 bili_jct。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun BiliSocialSheet(
+    bvid: String,
+    cid: Long,
+    title: String,
+    danmakuOn: Boolean = false,
+    onDanmakuOn: (Boolean) -> Unit = {},
+    danmakuAlpha: Float = 0.85f,
+    onDanmakuAlpha: (Float) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var tab by remember(bvid) { mutableStateOf(SocialTab.COMMENTS) }
+    var aid by remember(bvid) { mutableStateOf<Long?>(null) }
+    var comments by remember(bvid) { mutableStateOf<List<BilibiliSocial.Comment>>(emptyList()) }
+    var commentsPage by remember(bvid) { mutableStateOf(1) }
+    var commentsHasMore by remember(bvid) { mutableStateOf(false) }
+    var commentsLoading by remember(bvid) { mutableStateOf(false) }
+    var commentsError by remember(bvid) { mutableStateOf<String?>(null) }
+    var danmaku by remember(bvid) { mutableStateOf<List<BilibiliSocial.DanmakuItem>>(emptyList()) }
+    var danmakuLoading by remember(bvid) { mutableStateOf(false) }
+    var danmakuError by remember(bvid) { mutableStateOf<String?>(null) }
+    var actionBusy by remember(bvid) { mutableStateOf(false) }
+    var actionStatus by remember(bvid) { mutableStateOf<String?>(null) }
+    // 楼中楼：当前展开的根评论 + 子回复分页状态
+    var replyRoot by remember(bvid) { mutableStateOf<BilibiliSocial.Comment?>(null) }
+    var replies by remember(bvid) { mutableStateOf<List<BilibiliSocial.Comment>>(emptyList()) }
+    var repliesPage by remember(bvid) { mutableStateOf(1) }
+    var repliesHasMore by remember(bvid) { mutableStateOf(false) }
+    var repliesLoading by remember(bvid) { mutableStateOf(false) }
+    var repliesError by remember(bvid) { mutableStateOf<String?>(null) }
+
+    fun loadComments(page: Int, append: Boolean) {
+        if (commentsLoading) return
+        scope.launch {
+            commentsLoading = true
+            commentsError = null
+            runCatching {
+                val targetAid = aid ?: BilibiliSocial.resolveAid(bvid).also { aid = it }
+                BilibiliSocial.comments(targetAid, page)
+            }.onSuccess { result ->
+                comments = if (append) comments + result.items else result.items
+                commentsPage = result.page
+                commentsHasMore = result.hasMore
+            }.onFailure { commentsError = it.message ?: "评论加载失败" }
+            commentsLoading = false
+        }
+    }
+
+    fun loadReplies(root: BilibiliSocial.Comment, page: Int, append: Boolean) {
+        if (repliesLoading) return
+        scope.launch {
+            repliesLoading = true
+            repliesError = null
+            runCatching {
+                val targetAid = aid ?: BilibiliSocial.resolveAid(bvid).also { aid = it }
+                BilibiliSocial.replies(targetAid, root.id, page)
+            }.onSuccess { result ->
+                replies = if (append) replies + result.items else result.items
+                repliesPage = result.page
+                repliesHasMore = result.hasMore
+            }.onFailure { repliesError = it.message ?: "回复加载失败" }
+            repliesLoading = false
+        }
+    }
+
+    fun openReplies(root: BilibiliSocial.Comment) {
+        replyRoot = root
+        replies = emptyList()
+        repliesPage = 1
+        repliesHasMore = false
+        repliesError = null
+        loadReplies(root, 1, false)
+    }
+
+    fun loadDanmaku() {
+        if (danmakuLoading) return
+        scope.launch {
+            danmakuLoading = true
+            danmakuError = null
+            runCatching { BilibiliSocial.danmaku(cid) }
+                .onSuccess { danmaku = it }
+                .onFailure { danmakuError = it.message ?: "弹幕加载失败" }
+            danmakuLoading = false
+        }
+    }
+
+    fun performAction(label: String, action: suspend (Long) -> Unit) {
+        if (!BiliSession.isLoggedIn()) {
+            actionStatus = "请先在设置页登录 B 站账号"
+            return
+        }
+        if (actionBusy) return
+        scope.launch {
+            actionBusy = true
+            actionStatus = "${label}中…"
+            runCatching {
+                val targetAid = aid ?: BilibiliSocial.resolveAid(bvid).also { aid = it }
+                action(targetAid)
+            }.onSuccess { actionStatus = "${label}成功" }
+                .onFailure { actionStatus = "${label}失败：${it.message ?: "未知错误"}" }
+            actionBusy = false
+        }
+    }
+
+    LaunchedEffect(tab, bvid) {
+        when (tab) {
+            SocialTab.COMMENTS -> if (comments.isEmpty() && commentsError == null) loadComments(1, false)
+            SocialTab.DANMAKU -> if (danmaku.isEmpty() && danmakuError == null) loadDanmaku()
+            SocialTab.ACTIONS -> Unit
+        }
+    }
+
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surfaceContainerHigh,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Text(
+                "B 站互动",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Text(
+                title,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SocialTab.entries.forEach { item ->
+                    Surface(
+                        color = if (tab == item) cs.primary else cs.surfaceContainerHighest,
+                        contentColor = if (tab == item) cs.onPrimary else cs.onSurfaceVariant,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).clickable {
+                            tab = item
+                            replyRoot = null
+                        },
+                    ) {
+                        Text(
+                            item.label(),
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            when (tab) {
+                SocialTab.COMMENTS -> {
+                    val root = replyRoot
+                    if (root != null) {
+                        // 子回复视图：返回上一级 + 根评论 + 楼中楼列表
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            TextButton(
+                                onClick = { replyRoot = null },
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) { Text("‹ 返回评论列表") }
+                            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                                SocialCommentRow(root)
+                            }
+                            when {
+                                repliesLoading && replies.isEmpty() -> Box(
+                                    modifier = Modifier.fillMaxWidth().height(300.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) { CircularProgressIndicator() }
+
+                                replies.isEmpty() -> SocialLoadState(
+                                    message = repliesError ?: "这条评论还没有回复",
+                                    onRetry = if (repliesError != null) { { loadReplies(root, 1, false) } } else null,
+                                )
+
+                                else -> LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().height(360.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                ) {
+                                    items(replies, key = { it.id }) { reply -> SocialCommentRow(reply) }
+                                    item {
+                                        if (repliesLoading) {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+                                        } else if (repliesHasMore) {
+                                            TextButton(
+                                                onClick = { loadReplies(root, repliesPage + 1, true) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) { Text("加载更多回复") }
+                                        }
+                                        repliesError?.takeIf { replies.isNotEmpty() }?.let {
+                                            Text(
+                                                "加载失败：${it}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.error,
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else when {
+                    commentsLoading && comments.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxWidth().height(360.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator() }
+
+                    comments.isEmpty() -> SocialLoadState(
+                        message = commentsError ?: "暂无评论，来抢沙发",
+                        onRetry = if (commentsError != null) { { loadComments(1, false) } } else null,
+                    )
+
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(400.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        items(comments, key = { it.id }) { comment ->
+                            SocialCommentRow(comment, onOpenReplies = { openReplies(comment) })
+                        }
+                        item {
+                            if (commentsLoading) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+                            } else if (commentsHasMore) {
+                                TextButton(
+                                    onClick = { loadComments(commentsPage + 1, true) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("加载更多评论") }
+                            }
+                            commentsError?.takeIf { comments.isNotEmpty() }?.let {
+                                Text(
+                                    "加载失败：${it}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.error,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                }
+
+                SocialTab.DANMAKU -> Column(modifier = Modifier.fillMaxWidth()) {
+                    // 弹幕开关 + 透明度：作用于播放页的滚动弹幕层
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "播放页滚动弹幕",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = danmakuOn, onCheckedChange = onDanmakuOn)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "透明度",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = danmakuAlpha,
+                            onValueChange = { onDanmakuAlpha(it.coerceIn(0.2f, 1f)) },
+                            valueRange = 0.2f..1f,
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        )
+                        Text(
+                            "${(danmakuAlpha * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    when {
+                    danmakuLoading && danmaku.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxWidth().height(360.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator() }
+
+                    danmaku.isEmpty() -> SocialLoadState(
+                        message = danmakuError ?: "暂无弹幕",
+                        onRetry = if (danmakuError != null) { { loadDanmaku() } } else null,
+                    )
+
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(400.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        itemsIndexed(danmaku) { _, item -> SocialDanmakuRow(item) }
+                    }
+                }
+                }
+
+                SocialTab.ACTIONS -> Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                ) {
+                    Text(
+                        "给「${title}」点赞、收藏、投币",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (BiliSession.isLoggedIn()) "使用当前 B 站账号 · 投币 1 枚" else "需先在设置页登录 B 站账号",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { performAction("点赞") { BilibiliSocial.like(it) } },
+                            enabled = !actionBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("点赞") }
+                        FilledTonalButton(
+                            onClick = { performAction("收藏") { BilibiliSocial.fav(it) } },
+                            enabled = !actionBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("收藏") }
+                        FilledTonalButton(
+                            onClick = { performAction("投币") { BilibiliSocial.coin(it) } },
+                            enabled = !actionBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("投币") }
+                    }
+                    actionStatus?.let {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (it.contains("成功")) cs.primary else cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SocialLoadState(message: String, onRetry: (() -> Unit)? = null) {
+    Box(
+        modifier = Modifier.fillMaxWidth().height(360.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+            onRetry?.let { retry ->
+                TextButton(onClick = retry) { Text("重试") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SocialCommentRow(
+    comment: BilibiliSocial.Comment,
+    onOpenReplies: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (comment.avatar.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cs.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(comment.user.take(1), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+            }
+        } else {
+            AsyncImage(
+                model = comment.avatar,
+                contentDescription = null,
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)),
+                contentScale = ContentScale.Crop,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                comment.user,
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                comment.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurface,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                buildString {
+                    append("赞 ${comment.like}")
+                    if (comment.replyCount > 0) append(" · 回复 ${comment.replyCount}")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+            if (onOpenReplies != null) {
+                Text(
+                    if (comment.replyCount > 0) "查看回复 ${comment.replyCount} ›" else "查看回复 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    modifier = Modifier
+                        .clickable { onOpenReplies() }
+                        .padding(vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SocialDanmakuRow(item: BilibiliSocial.DanmakuItem) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            formatMs(item.timeMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(52.dp),
+        )
+        Text(
+            item.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 播放页风格：控制信息密度与封面/歌词尺寸（本地 remember，不持久化）。 */
+private enum class PlayerStyle {
+    CLASSIC,
+    IMMERSIVE,
+    MINIMAL,
+    ;
+
+    fun label(): String = when (this) {
+        CLASSIC -> "经典"
+        IMMERSIVE -> "沉浸"
+        MINIMAL -> "极简"
+    }
+
+    fun next(): PlayerStyle = when (this) {
+        CLASSIC -> IMMERSIVE
+        IMMERSIVE -> MINIMAL
+        MINIMAL -> CLASSIC
+    }
+
+    fun coverSize(wide: Boolean): androidx.compose.ui.unit.Dp = when (this) {
+        CLASSIC -> if (wide) 300.dp else 180.dp
+        IMMERSIVE -> if (wide) 340.dp else 240.dp
+        MINIMAL -> if (wide) 200.dp else 120.dp
+    }
+
+    fun lyricHeight(wide: Boolean): androidx.compose.ui.unit.Dp = when (this) {
+        CLASSIC -> if (wide) 240.dp else 110.dp
+        IMMERSIVE -> if (wide) 280.dp else 150.dp
+        MINIMAL -> if (wide) 160.dp else 72.dp
+    }
+}
+
+private const val DANMAKU_TRAVEL_MS = 7200L
+private const val DANMAKU_MAX_LANES = 8
+private const val DANMAKU_MAX_VISIBLE = 60
+
+/** 贪心分配弹幕轨道：同轨道前后两条至少间隔一次飞行时长，尽量避免重叠。 */
+private fun assignDanmakuLanes(items: List<BilibiliSocial.DanmakuItem>): Map<BilibiliSocial.DanmakuItem, Int> {
+    val busyUntil = LongArray(DANMAKU_MAX_LANES)
+    val out = HashMap<BilibiliSocial.DanmakuItem, Int>(items.size)
+    var fallback = 0
+    for (item in items) {
+        var lane = -1
+        for (l in 0 until DANMAKU_MAX_LANES) {
+            if (busyUntil[l] <= item.timeMs) { lane = l; break }
+        }
+        if (lane < 0) { lane = fallback % DANMAKU_MAX_LANES; fallback++ }
+        busyUntil[lane] = item.timeMs + DANMAKU_TRAVEL_MS
+        out[item] = lane
+    }
+    return out
+}
+
+/** 有序弹幕中第一条 timeMs >= target 的下标（二分）。 */
+private fun danmakuLowerBound(items: List<BilibiliSocial.DanmakuItem>, target: Long): Int {
+    var lo = 0
+    var hi = items.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (items[mid].timeMs < target) lo = mid + 1 else hi = mid
+    }
+    return lo
+}
+
+/**
+ * 滚动弹幕层：覆盖在播放页封面/歌词区域之上。
+ * 以 playback.positionMs 为基准（播放中按帧插值，暂停/seek 立即对齐），按弹幕 time 取可见窗口，
+ * 用 offset 位移绘制；不注册任何手势修饰符，点击照常穿透到下层控件。
+ */
+@Composable
+private fun DanmakuOverlay(
+    items: List<BilibiliSocial.DanmakuItem>,
+    positionMs: Long,
+    isPlaying: Boolean,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    val sorted = remember(items) { items.sortedBy { it.timeMs } }
+    val laneMap = remember(sorted) { assignDanmakuLanes(sorted) }
+    val posState = rememberUpdatedState(positionMs)
+    val playingState = rememberUpdatedState(isPlaying)
+    val smooth = remember { mutableLongStateOf(positionMs) }
+
+    LaunchedEffect(sorted) {
+        var anchorMs = posState.value
+        var anchorFrame = -1L
+        while (true) {
+            withFrameMillis { frame ->
+                val target = posState.value
+                if (anchorFrame < 0L || target != anchorMs || !playingState.value) {
+                    anchorMs = target
+                    anchorFrame = frame
+                    smooth.value = target
+                } else {
+                    smooth.value = anchorMs + (frame - anchorFrame)
+                }
+            }
+        }
+    }
+
+    val visible by remember(sorted) {
+        derivedStateOf {
+            val pos = smooth.value
+            val out = ArrayList<BilibiliSocial.DanmakuItem>()
+            var i = danmakuLowerBound(sorted, pos - DANMAKU_TRAVEL_MS)
+            while (i < sorted.size && sorted[i].timeMs <= pos && out.size < DANMAKU_MAX_VISIBLE) {
+                out.add(sorted[i])
+                i++
+            }
+            out.toList()
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val lanePx = with(density) { 24.dp.toPx() }
+        val fontPx = with(density) { 14.sp.toPx() }
+        val laneCount = ((with(density) { maxHeight.toPx() } - lanePx) / lanePx).toInt().coerceAtLeast(1)
+        Box(modifier = Modifier.fillMaxSize()) {
+            visible.forEach { item ->
+                val lane = (laneMap[item] ?: 0) % laneCount
+                val laneY = lane * lanePx
+                val textWidth = item.text.length * fontPx
+                Text(
+                    text = item.text,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    color = Color(0xFF000000L or item.color.toLong()).copy(alpha = alpha.coerceIn(0f, 1f)),
+                    style = TextStyle(
+                        shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(1f, 1f), 2f),
+                    ),
+                    modifier = Modifier.offset {
+                        val progress = ((smooth.value - item.timeMs).toFloat() / DANMAKU_TRAVEL_MS)
+                            .coerceIn(0f, 1f)
+                        IntOffset((widthPx - progress * (widthPx + textWidth)).toInt(), laneY.toInt())
+                    },
+                )
+            }
+        }
+    }
+}
+

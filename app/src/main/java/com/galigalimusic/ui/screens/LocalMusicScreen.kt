@@ -3,6 +3,8 @@ package com.galigalimusic.ui.screens
 import android.content.ContentUris
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,6 +35,17 @@ data class LocalTrack(
     val albumArt: String?,
 )
 
+/** F-08：本地扫描最短时长（毫秒）；0 = 不过滤，短音频（铃声/提示音）也可见 */
+private const val MIN_LOCAL_DURATION_MS = 0L
+
+/** B-17：MediaStore 的 <unknown>/unknown/空 占位统一显示“未知艺术家” */
+private fun displayArtist(raw: String?): String {
+    val a = raw?.trim().orEmpty()
+    return if (a.isEmpty() || a.equals("<unknown>", ignoreCase = true) ||
+        a.equals("unknown", ignoreCase = true)
+    ) "未知艺术家" else a
+}
+
 /** 扫描 MediaStore 音频库；查询失败时返回空列表 + 错误文案 */
 private fun scanLocalAudio(context: android.content.Context): Pair<List<LocalTrack>, String?> {
     return try {
@@ -44,10 +57,16 @@ private fun scanLocalAudio(context: android.content.Context): Pair<List<LocalTra
             MediaStore.Audio.Media.ALBUM_ID,
         )
         val list = mutableListOf<LocalTrack>()
+        // F-08：默认不再按 DURATION>30000 过滤；阈值见 MIN_LOCAL_DURATION_MS
+        val selection = if (MIN_LOCAL_DURATION_MS > 0) {
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > $MIN_LOCAL_DURATION_MS"
+        } else {
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        }
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             proj,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 30000",
+            selection,
             null,
             // 注意：EMUI 的 MediaProvider 不认 "COLLATE LOCALIZED"（Invalid token），用普通排序
             "${MediaStore.Audio.Media.TITLE} ASC",
@@ -64,7 +83,7 @@ private fun scanLocalAudio(context: android.content.Context): Pair<List<LocalTra
                 list += LocalTrack(
                     uri = uri.toString(),
                     title = c.getString(iTitle) ?: "未知标题",
-                    artist = (c.getString(iArtist) ?: "").ifEmpty { "未知艺术家" },
+                    artist = displayArtist(c.getString(iArtist)),
                     durationMs = c.getLong(iDur),
                     albumArt = Uri.parse("content://media/external/audio/albumart")
                         .buildUpon().appendPath(c.getLong(iAlbum).toString()).toString(),
@@ -91,6 +110,9 @@ fun LocalMusicScreen(
     var tracks by remember { mutableStateOf<List<LocalTrack>?>(null) }
     var granted by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
+    // B-09/E-03：denied=系统弹窗已拒绝；showRationale=首次申请前的说明弹窗
+    var denied by remember { mutableStateOf(false) }
+    var showRationale by remember { mutableStateOf(false) }
     val notifPermission = if (android.os.Build.VERSION.SDK_INT >= 33)
         android.Manifest.permission.READ_MEDIA_AUDIO
     else android.Manifest.permission.READ_EXTERNAL_STORAGE
@@ -103,28 +125,29 @@ fun LocalMusicScreen(
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        val activity = context as? android.app.Activity
+    // B-09：系统权限弹窗回调后立刻重扫，替代固定 repeat(30) 轮询
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            granted = true
+            denied = false
+            load()
+        } else {
+            granted = false
+            denied = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, notifPermission) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             granted = true
             load()
         } else {
-            activity?.let {
-                androidx.core.app.ActivityCompat.requestPermissions(it, arrayOf(notifPermission), 3001)
-            }
-            // 用户在系统弹窗里点授权后这里轮询感知（不引入 lifecycle-compose 依赖）
-            repeat(30) {
-                kotlinx.coroutines.delay(1000)
-                if (androidx.core.content.ContextCompat.checkSelfPermission(context, notifPermission) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) {
-                    granted = true
-                    load()
-                    return@LaunchedEffect
-                }
-            }
+            // E-03：首次申请前先展示简短 rationale，用户确认后再弹系统权限框
+            showRationale = true
         }
     }
 
@@ -137,7 +160,42 @@ fun LocalMusicScreen(
         Spacer(Modifier.height(8.dp))
         when {
             !granted -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("需要音频文件访问权限", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("需要音频文件访问权限", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (denied) "权限被拒绝，无法读取本地音频；可重新申请或到系统设置中开启。"
+                        else "用于扫描并播放手机中的本地音频文件。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row {
+                        TextButton(onClick = {
+                            // 从设置页返回后可能已手动授权：先复查，仍缺权限再弹系统框
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, notifPermission) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                granted = true
+                                denied = false
+                                load()
+                            } else {
+                                permissionLauncher.launch(notifPermission)
+                            }
+                        }) { Text(if (denied) "重新申请" else "去授权") }
+                        if (denied) {
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null),
+                                    )
+                                )
+                            }) { Text("去设置") }
+                        }
+                    }
+                }
             }
             tracks == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -207,5 +265,23 @@ fun LocalMusicScreen(
                 item { Spacer(Modifier.height(12.dp)) }
             }
         }
+    }
+
+    // E-03：首次申请权限前的简短说明（同文件实现）
+    if (showRationale) {
+        AlertDialog(
+            onDismissRequest = { showRationale = false },
+            title = { Text("需要音频访问权限") },
+            text = { Text("用于扫描并播放手机里的本地音频，仅读取音频文件，不会修改或删除任何内容。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRationale = false
+                    permissionLauncher.launch(notifPermission)
+                }) { Text("去授权") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRationale = false }) { Text("暂不") }
+            },
+        )
     }
 }

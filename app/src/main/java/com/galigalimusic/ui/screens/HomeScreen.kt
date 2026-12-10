@@ -3,6 +3,7 @@ package com.galigalimusic.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -149,6 +150,20 @@ fun HomeScreen(
         }
         Spacer(Modifier.height(20.dp))
 
+        // 电台生成器（竞品 Top8：随机电台 / 每日 Replay）
+        Text("电台", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = {
+                val n = playerVm.startRadio()
+                onToast(if (n > 0) "已生成 $n 首随机电台" else "历史为空，先听几首吧")
+            }) { Text("随机电台") }
+            OutlinedButton(onClick = {
+                val n = playerVm.startRadio(daily = true)
+                onToast(if (n > 0) "已生成每日 Replay（$n 首）" else "历史为空，先听几首吧")
+            }) { Text("每日 Replay") }
+        }
+        Spacer(Modifier.height(20.dp))
         // 最近播放
         if (history.size > 1) {
             Row(

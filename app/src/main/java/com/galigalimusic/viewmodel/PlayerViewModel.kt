@@ -13,6 +13,7 @@ import com.galigalimusic.data.repository.MusicRepository
 import com.galigalimusic.data.repository.QueueRepository
 import com.galigalimusic.whisper.WhisperLocal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,8 @@ class PlayerViewModel(
 ) : ViewModel() {
 
     private val prefs = appContext.getSharedPreferences("playback", Context.MODE_PRIVATE)
+
+    private var playJob: Job? = null
 
     /** 历史标题组合：多P 时附加「· P标签」 */
     private fun composeHistoryTitle(title: String, pageLabel: String): String =
@@ -122,6 +125,8 @@ class PlayerViewModel(
 
     private var pagesFetchedFor: String? = null
     private var endedHandled = false
+    private var lastStuckPos = -1L
+    private var lastStuckAt = 0L
 
     // ===== 倍速播放 =====
     companion object {
@@ -131,6 +136,14 @@ class PlayerViewModel(
          *  整集（有声书常见 40~60 分钟）要跑几十分钟，用户等不到。
          *  20 分钟 ≈ 40 段 ≈ 5~7 分钟出全词，是体验与覆盖的折中。 */
         const val RECOGNIZE_MAX_SEC = 1200
+        val EQ_BAND_HZ = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+        val EQ_PRESETS: Map<String, List<Float>> = linkedMapOf(
+            "原声" to listOf(0f,0f,0f,0f,0f,0f,0f,0f,0f,0f),
+            "流行" to listOf(-1.5f,-1f,0f,1.5f,2.5f,1.5f,0f,-0.5f,-1f,-1.5f),
+            "摇滚" to listOf(3f,2f,0.5f,-1f,-1.5f,0.5f,2f,3f,3.5f,3f),
+            "人声" to listOf(-2f,-1f,0f,1f,3f,4f,3f,1f,0f,-1f),
+            "低音增强" to listOf(5f,4.5f,3f,1f,0f,-0.5f,-1f,-1f,-1f,-1f),
+        )
     }
 
     private val _speed = MutableStateFlow(prefs.getFloat("playback_speed", 1.0f))
@@ -146,21 +159,22 @@ class PlayerViewModel(
 
     // ===== 定时关闭（睡前听书）：按分钟 / 按集数两种模式，互斥 =====
     @Volatile
-    private var sleepEndAt = 0L
+    private var sleepEndAt = prefs.getLong("sleep_end_at", 0L)
 
-    private val _sleepRemainingSec = MutableStateFlow(-1L)
+    private val _sleepRemainingSec = MutableStateFlow(if (sleepEndAt > 0L) ((sleepEndAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0) else -1L)
     val sleepRemainingSec: StateFlow<Long> = _sleepRemainingSec
 
     /** 按集数定时：还剩几集（-1 = 未设置） */
-    private val _sleepTracksRemaining = MutableStateFlow(-1)
-    val sleepTracksRemaining: StateFlow<Int> = _sleepTracksRemaining
     @Volatile
-    private var sleepTracksLeft = 0
+    private var sleepTracksLeft = prefs.getInt("sleep_tracks_left", 0)
+    private val _sleepTracksRemaining = MutableStateFlow(if (sleepTracksLeft > 0) sleepTracksLeft else -1)
+    val sleepTracksRemaining: StateFlow<Int> = _sleepTracksRemaining
 
     fun setSleepTimer(minutes: Int) {
         sleepTracksLeft = 0
         _sleepTracksRemaining.value = -1
         sleepEndAt = System.currentTimeMillis() + minutes * 60_000L
+        prefs.edit().putLong("sleep_end_at", sleepEndAt).apply()
         _sleepRemainingSec.value = minutes * 60L
     }
 
@@ -169,13 +183,16 @@ class PlayerViewModel(
         sleepEndAt = 0
         _sleepRemainingSec.value = -1
         sleepTracksLeft = tracks
+        prefs.edit().putInt("sleep_tracks_left", tracks).apply()
         _sleepTracksRemaining.value = tracks
     }
 
     fun clearSleepTimer() {
         sleepEndAt = 0
+        prefs.edit().remove("sleep_end_at").apply()
         _sleepRemainingSec.value = -1
         sleepTracksLeft = 0
+        prefs.edit().remove("sleep_tracks_left").apply()
         _sleepTracksRemaining.value = -1
     }
 
@@ -305,6 +322,11 @@ class PlayerViewModel(
     @Volatile
     private var tailSkipSec = prefs.getInt("skip_tail_sec", 0)
 
+    private val _normalizeLoudness = MutableStateFlow(prefs.getBoolean("normalize_loudness", false))
+    val normalizeLoudness: StateFlow<Boolean> = _normalizeLoudness
+    private val _skipSilence = MutableStateFlow(prefs.getBoolean("skip_silence", false))
+    val skipSilence: StateFlow<Boolean> = _skipSilence
+
     init {
         // 进度心跳：500ms 轮询播放器（同进程直读，成本低）；顺带检测「播完」驱动循环/随机切集
         viewModelScope.launch {
@@ -421,6 +443,20 @@ class PlayerViewModel(
                     }
                 } else {
                     resumeAccumMs = 0
+                }
+
+                // 跳过静音：播放中进度停滞 8 秒且剩余足够时前进 5 秒
+                if (_skipSilence.value && svc!!.currentPlayer().isPlaying && _playback.value.durationMs > 0L) {
+                    val pos = svc.currentPlayer().currentPosition
+                    if (pos == lastStuckPos) {
+                        if (System.currentTimeMillis() - lastStuckAt > 8000L && pos + 5000L < _playback.value.durationMs) {
+                            svc.seekTo(pos + 5000L)
+                            lastStuckAt = System.currentTimeMillis()
+                        }
+                    } else {
+                        lastStuckPos = pos
+                        lastStuckAt = System.currentTimeMillis()
+                    }
                 }
 
                 // 定时关闭
@@ -1068,6 +1104,9 @@ class PlayerViewModel(
             _errorMessage.value = "播放器还没准备好，请稍后再试"
             return
         }
+        applyAudioSettings()
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
         _resolving.value = true
         _current.value = Current(title, author, coverUrl, bvid, cid, pageLabel)
         _lyricOffsetMs.value = prefs.getLong("lyric_offset_${bvid}_${cid}", 0L)
@@ -1080,8 +1119,7 @@ class PlayerViewModel(
             _recognizeProgress.value = 0
             _recognizeMsg.value = ""
         }
-        viewModelScope.launch {
-            try {
+        try {
                 // 历史标题带分P 标识：93 集的有声书在历史里能看出听到哪集
                 val cacheKey = "$bvid|$cid"
                 // 完整下载时直接使用下载记录里的 URI，CacheDataSource 全程离线命中，
@@ -1201,7 +1239,12 @@ class PlayerViewModel(
 
     fun toggle() {
         val service = PlaybackConnection.service.value ?: return
-        runCatching { service.currentPlayer().let { if (it.isPlaying) it.pause() else it.play() } }
+        runCatching {
+            service.currentPlayer().let { player ->
+                if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) player.seekTo(0)
+                if (player.isPlaying) player.pause() else player.play()
+            }
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -1242,6 +1285,110 @@ class PlayerViewModel(
     }
 
     fun isVolumeBoostOn(): Boolean = _volumeBoost.value
+
+    // ===== 音量归一化 / 跳过静音 / 专业音效（持久化；状态须在 init 之前初始化，心跳协程会读它们） =====
+    fun setNormalizeLoudness(on: Boolean) {
+        _normalizeLoudness.value = on
+        prefs.edit().putBoolean("normalize_loudness", on).apply()
+        runCatching { PlaybackConnection.service.value?.setNormalize(on) }
+    }
+    fun setSkipSilence(on: Boolean) {
+        _skipSilence.value = on
+        prefs.edit().putBoolean("skip_silence", on).apply()
+    }
+    private fun loadEqBands(): List<Float> {
+        val raw = prefs.getString("eq_bands", null)
+        val parsed = raw?.split(",")?.mapNotNull { it.toFloatOrNull() }
+        return if (parsed?.size == EQ_BAND_HZ.size) parsed else EQ_PRESETS.getValue("原声")
+    }
+    private val _eqEnabled = MutableStateFlow(prefs.getBoolean("eq_enabled", false))
+    val eqEnabled: StateFlow<Boolean> = _eqEnabled
+    private val _eqBands = MutableStateFlow(loadEqBands())
+    val eqBands: StateFlow<List<Float>> = _eqBands
+    private val _reverbPreset = MutableStateFlow(prefs.getString("reverb_preset", "关") ?: "关")
+    val reverbPreset: StateFlow<String> = _reverbPreset
+    private val _delayMs = MutableStateFlow(prefs.getInt("delay_ms", 0))
+    val delayMs: StateFlow<Int> = _delayMs
+    fun setEqEnabled(on: Boolean) {
+        _eqEnabled.value = on
+        prefs.edit().putBoolean("eq_enabled", on).apply()
+        runCatching { PlaybackConnection.service.value?.setEqEnabled(on) }
+    }
+    fun setEqBand(index: Int, db: Float) {
+        if (index !in EQ_BAND_HZ.indices) return
+        val next = _eqBands.value.toMutableList().also { it[index] = db.coerceIn(-12f, 12f) }
+        _eqBands.value = next
+        prefs.edit().putString("eq_bands", next.joinToString(",")).apply()
+        runCatching { PlaybackConnection.service.value?.setEqBands(next.toFloatArray()) }
+    }
+    fun applyEqBands(bands: List<Float>) {
+        val next = bands.take(EQ_BAND_HZ.size).toMutableList()
+        while (next.size < EQ_BAND_HZ.size) next.add(0f)
+        val clamped = next.map { it.coerceIn(-12f, 12f) }
+        _eqBands.value = clamped
+        prefs.edit().putString("eq_bands", clamped.joinToString(",")).apply()
+        runCatching { PlaybackConnection.service.value?.setEqBands(clamped.toFloatArray()) }
+    }
+    fun applyEqPreset(name: String) {
+        val bands = EQ_PRESETS[name] ?: EQ_PRESETS.getValue("原声")
+        _eqBands.value = bands
+        prefs.edit().putString("eq_bands", bands.joinToString(",")).apply()
+        runCatching { PlaybackConnection.service.value?.setEqBands(bands.toFloatArray()) }
+    }
+    fun setReverbPreset(name: String) {
+        val normalized = if (name in listOf("关", "大厅", "剧场", "回声")) name else "关"
+        _reverbPreset.value = normalized
+        prefs.edit().putString("reverb_preset", normalized).apply()
+        val (ms, mix, feedback) = when (normalized) {
+            "大厅" -> Triple(120, 0.18f, 0.25f)
+            "剧场" -> Triple(220, 0.24f, 0.35f)
+            "回声" -> Triple(320, 0.32f, 0.45f)
+            else -> Triple(0, 0f, 0f)
+        }
+        _delayMs.value = ms
+        prefs.edit().putInt("delay_ms", ms).apply()
+        runCatching { PlaybackConnection.service.value?.setReverbPreset(normalized) }
+        runCatching { PlaybackConnection.service.value?.setDelay(ms, mix, feedback) }
+    }
+    private fun applyAudioSettings() {
+        runCatching {
+            val svc = PlaybackConnection.service.value ?: return
+            svc.setGain(if (_volumeBoost.value) 1.6f else 1.0f)
+            svc.setNormalize(_normalizeLoudness.value)
+            svc.setEqEnabled(_eqEnabled.value)
+            svc.setEqBands(_eqBands.value.toFloatArray())
+            svc.setReverbPreset(_reverbPreset.value)
+            val (ms, mix, feedback) = when (_reverbPreset.value) {
+                "大厅" -> Triple(120, 0.18f, 0.25f)
+                "剧场" -> Triple(220, 0.24f, 0.35f)
+                "回声" -> Triple(320, 0.32f, 0.45f)
+                else -> Triple(0, 0f, 0f)
+            }
+            svc.setDelay(ms, mix, feedback)
+        }
+    }
+    data class RadioMix(val title: String, val tracks: List<HistoryEntity>)
+    fun generateRadioMix(author: String? = null, daily: Boolean = false): RadioMix {
+        val base = history.value.filter { !it.bvid.startsWith("ext:") }
+        val scoped = if (author.isNullOrBlank()) base else base.filter { it.author == author }
+        val seedText = if (daily) java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.getDefault()).format(java.util.Date()) else System.currentTimeMillis().toString()
+        val random = java.util.Random(seedText.hashCode().toLong())
+        val picked = scoped.distinctBy { it.bvid to it.cid }.shuffled(random).take(30)
+        return RadioMix(if (daily) "每日 Replay" else if (author.isNullOrBlank()) "随机电台" else "$author 电台", picked)
+    }
+    fun startRadio(author: String? = null, daily: Boolean = false): Int {
+        val mix = generateRadioMix(author, daily)
+        if (mix.tracks.isEmpty()) return 0
+        viewModelScope.launch {
+            queueRepo.clear()
+            mix.tracks.drop(1).forEach { item ->
+                queueRepo.append(QueueEntity(position = 0, bvid = item.bvid, cid = item.cid, title = item.title, author = item.author, coverUrl = item.coverUrl, durationSec = item.durationSec))
+            }
+            playFromHistory(mix.tracks.first())
+        }
+        return mix.tracks.size
+    }
+
 
     // ===== 歌词字号（全局，持久化；歌词页/播放页预览共用） =====
     private val _lyricFontScale = MutableStateFlow(prefs.getFloat("lyric_font_scale", 1.0f))
@@ -1294,9 +1441,7 @@ class PlayerViewModel(
         }
         runCatching { PlaybackConnection.service.value?.setSpeed(_speed.value) }
         applyPlayMode(_playMode.value)
-        runCatching {
-            PlaybackConnection.service.value?.setGain(if (_volumeBoost.value) 1.6f else 1.0f)
-        }
+        applyAudioSettings()
     }
 
     // ===== B6 追更订阅 =====

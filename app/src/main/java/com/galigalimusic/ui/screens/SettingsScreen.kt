@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -85,6 +87,34 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
         val louder by playerVm.volumeBoost.collectAsState()
         val audioQuality by playerVm.audioQuality.collectAsState()
         val wifiOnlyHigh by playerVm.wifiOnlyHighQuality.collectAsState()
+    val eqEnabled by playerVm.eqEnabled.collectAsState()
+    val eqBands by playerVm.eqBands.collectAsState()
+    val reverbPreset by playerVm.reverbPreset.collectAsState()
+    val delayMs by playerVm.delayMs.collectAsState()
+    val normalizeLoudness by playerVm.normalizeLoudness.collectAsState()
+    val skipSilence by playerVm.skipSilence.collectAsState()
+    var eqMsg by remember { mutableStateOf("") }
+    val autoEqLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val lines = context.contentResolver.openInputStream(uri)
+                ?.bufferedReader()?.readLines().orEmpty()
+            val values = mutableListOf<Float>()
+            val numberRegex = Regex("(-?\\d+(?:\\.\\d+)?)")
+            lines.forEach { line ->
+                numberRegex.findAll(line).lastOrNull()?.groupValues?.get(1)?.toFloatOrNull()
+                    ?.let { values.add(it) }
+            }
+            if (values.size >= 10) {
+                playerVm.applyEqBands(values.take(10))
+                eqMsg = "✓ AutoEq 已导入（10 段）"
+            } else {
+                eqMsg = "✗ 未识别到 10 段数据"
+            }
+        }.onFailure { eqMsg = "✗ ${it.message ?: "导入失败"}" }
+    }
 
     // 本地识别模型 / 语言（持久化在 whisper_prefs）
     var whisperModel by remember { mutableStateOf(com.galigalimusic.whisper.WhisperLocal.currentModel(context)) }
@@ -258,6 +288,71 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
         }
         Spacer(Modifier.height(16.dp))
 
+        // 专业音效组（10 段 EQ + AutoEq 预设 + Delay/Reverb + 响度工具）
+        Text("专业音效", style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingSwitch(
+                    title = "10 段均衡器",
+                    subtitle = "按频段精细修饰音色；与音量增益可叠加",
+                    checked = eqEnabled,
+                    onChecked = { playerVm.setEqEnabled(it) },
+                )
+                Text("预设（AutoEq 风格）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.galigalimusic.viewmodel.PlayerViewModel.EQ_PRESETS.keys.forEach { name ->
+                        FilledTonalButton(onClick = { playerVm.applyEqPreset(name) }) { Text(name) }
+                    }
+                }
+                OutlinedButton(onClick = {
+                    autoEqLauncher.launch(arrayOf("text/plain", "text/csv", "application/octet-stream"))
+                }) { Text("导入 AutoEq 文件") }
+                if (eqMsg.isNotBlank()) {
+                    Text(eqMsg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                com.galigalimusic.viewmodel.PlayerViewModel.EQ_BAND_HZ.forEachIndexed { index, hz ->
+                    Column {
+                        Text(
+                            "${if (hz >= 1000) "${hz / 1000}k" else hz}Hz  ${String.format("%+.1f", eqBands.getOrNull(index) ?: 0f)} dB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = eqBands.getOrNull(index) ?: 0f,
+                            onValueChange = { playerVm.setEqBand(index, it) },
+                            valueRange = -12f..12f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Text("空间音效（Delay / Reverb）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("关", "大厅", "剧场", "回声").forEach { name ->
+                        OutlinedButton(onClick = { playerVm.setReverbPreset(name) }) { Text(name) }
+                    }
+                }
+                Text("当前：${reverbPreset} · Delay ${delayMs}ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingSwitch(
+                    title = "音量归一化",
+                    subtitle = "压低不同视频的响度差异，避免忽大忽小",
+                    checked = normalizeLoudness,
+                    onChecked = { playerVm.setNormalizeLoudness(it) },
+                )
+                SettingSwitch(
+                    title = "跳过静音",
+                    subtitle = "播放中进度停滞 8 秒且剩余足够时自动前进 5 秒",
+                    checked = skipSilence,
+                    onChecked = { playerVm.setSkipSilence(it) },
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         // 播放音质组
         Text("播放音质", style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary)

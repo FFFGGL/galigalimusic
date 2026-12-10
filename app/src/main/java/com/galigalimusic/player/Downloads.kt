@@ -1,9 +1,12 @@
 package com.galigalimusic.player
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.os.Process
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
@@ -31,6 +34,16 @@ object Downloads {
     private const val TRACKER_DIR = "download_tracker"
     private const val RESULT_CHANNEL = "download_results"
 
+    /**
+     * B-08：应用自定义的单任务暂停原因（Media3 约定 0 = Download.STOP_REASON_NONE）。
+     * 写入 Download.stopReason 后该任务进入 STATE_STOPPED，且不会被“继续全部”误恢复；
+     * 索引保留 → 进程重启后仍显示“已暂停”，可单条继续。
+     */
+    const val STOP_REASON_USER_PAUSED = 1
+
+    /** 与 AndroidManifest 中 DownloadService 的 intent-filter 一致 */
+    private const val ACTION_RESTART = "androidx.media3.exoplayer.downloadService.action.RESTART"
+
     @Volatile
     private var appCtx: Context? = null
 
@@ -44,6 +57,10 @@ object Downloads {
     private val _lastErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     /** 失败任务的 key → 可读原因；重试/重新开始/完成后自动清除 */
     val lastErrors: StateFlow<Map<String, String>> = _lastErrors
+
+    private val _globallyPaused = MutableStateFlow(false)
+    /** 全局暂停状态（DownloadManager 无公开 getter，自行记录供 UI 与通知使用） */
+    val globallyPaused: StateFlow<Boolean> = _globallyPaused
 
     @Synchronized
     fun get(context: Context): DownloadManager {
@@ -101,6 +118,7 @@ object Downloads {
         }
         manager = m
         refresh(appContext)
+        ensureServiceRunning(appContext)
         return m
     }
 
@@ -112,9 +130,76 @@ object Downloads {
             cursor.use {
                 val result = mutableListOf<Download>()
                 while (it.moveToNext()) result += it.download
+                // F-07：已完成下载的键交给 MediaCache 作为 LRU 保护集（不淘汰已下载内容）
+                MediaCache.protectedKeys = result.filter { it.state == Download.STATE_COMPLETED }
+                    .map { it.request.id }.toSet()
                 _list.value = result
             }
         }
+    }
+
+    /**
+     * F-06：进程被杀后下载索引仍在，但服务不会自己起来。
+     * 应用回到前台（打开下载页等任何调用 get() 的路径）时，若还有未完成任务则用
+     * RESTART intent 拉起前台服务；Media3 在 onCreate 里会 resumeDownloads()。
+     * 仅在前台进程启动，规避 Android 12+ 后台启动前台服务限制。
+     */
+    fun ensureServiceRunning(context: Context) {
+        val m = manager ?: return
+        val hasUnfinished = m.downloadIndex.getDownloads().use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                val d = cursor.download
+                val running = d.state == Download.STATE_QUEUED ||
+                    d.state == Download.STATE_DOWNLOADING ||
+                    d.state == Download.STATE_RESTARTING
+                val restartable = d.state == Download.STATE_STOPPED &&
+                    d.stopReason == Download.STOP_REASON_NONE
+                if (running || restartable) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!hasUnfinished || !isForegroundProcess(context)) return
+        runCatching {
+            val intent = Intent(context, DownloadService::class.java).setAction(ACTION_RESTART)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+    }
+
+    private fun isForegroundProcess(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val pid = Process.myPid()
+        return am.runningAppProcesses?.any {
+            it.pid == pid && it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } == true
+    }
+
+    /** B-08：单条暂停/继续（Media3 sendSetStopReason，按 content id 精确控制） */
+    fun pauseOne(context: Context, id: String) {
+        androidx.media3.exoplayer.offline.DownloadService.sendSetStopReason(
+            context, DownloadService::class.java, id, STOP_REASON_USER_PAUSED, false,
+        )
+    }
+
+    fun resumeOne(context: Context, id: String) {
+        androidx.media3.exoplayer.offline.DownloadService.sendSetStopReason(
+            context, DownloadService::class.java, id, Download.STOP_REASON_NONE, false,
+        )
+    }
+
+    /** 全局暂停/继续：仅顶部“全部”按钮与下载通知使用 */
+    fun pauseAll(context: Context) {
+        _globallyPaused.value = true
+        androidx.media3.exoplayer.offline.DownloadService.sendPauseDownloads(context, DownloadService::class.java, false)
+    }
+
+    fun resumeAll(context: Context) {
+        _globallyPaused.value = false
+        androidx.media3.exoplayer.offline.DownloadService.sendResumeDownloads(context, DownloadService::class.java, false)
     }
 
     fun getDownload(key: String): Download? = _list.value.firstOrNull { it.request.id == key }

@@ -3,11 +3,17 @@ package com.galigalimusic.data.repository
 import com.galigalimusic.data.local.AppDatabase
 import com.galigalimusic.data.local.HistoryEntity
 import com.galigalimusic.data.remote.BilibiliApi
+import com.galigalimusic.data.source.ResolvedUrlCache
+import com.galigalimusic.data.source.SourceContext
+import com.galigalimusic.data.source.SourceRegistry
 
 class MusicRepository(private val db: AppDatabase) {
 
     /** 解析结果：播放直链 + cid（歌词接口需要） */
     data class ResolvedTrack(val url: String, val cid: Long)
+
+    private val resolvedUrlCache = ResolvedUrlCache(SourceContext.current())
+    private val sourceRegistry = SourceRegistry()
 
     suspend fun search(keyword: String) = BilibiliApi.searchVideos(keyword)
 
@@ -24,7 +30,7 @@ class MusicRepository(private val db: AppDatabase) {
         durationSec: Int,
         qn: Int? = null,
     ): ResolvedTrack {
-        val url = BilibiliApi.getAudioUrl(bvid, cid, qn)
+        val url = resolveWithCache(bvid, cid, qn)
         // 保留累计收听时长与续播位置：upsert 是 REPLACE 语义，直接覆盖会把统计清零
         val prev = db.historyDao().getByKey(bvid, cid)
         db.historyDao().upsert(
@@ -40,6 +46,24 @@ class MusicRepository(private val db: AppDatabase) {
             )
         )
         return ResolvedTrack(url, cid)
+    }
+
+    private suspend fun resolveWithCache(bvid: String, cid: Long, qn: Int?): String {
+        resolvedUrlCache.get(bvid, cid, qn)?.let { return it }
+
+        var url = sourceRegistry.resolveWithFallback(bvid, cid, qn)
+        if (url.isBlank()) {
+            // 失败先失效旧缓存，再重试整条降级链。
+            resolvedUrlCache.invalidate(bvid, cid, qn)
+            url = sourceRegistry.resolveWithFallback(bvid, cid, qn)
+        }
+
+        if (url.isNotBlank()) {
+            resolvedUrlCache.put(bvid, cid, qn, url)
+        } else {
+            resolvedUrlCache.invalidate(bvid, cid, qn)
+        }
+        return url
     }
 
     fun history() = db.historyDao().observeHistory()

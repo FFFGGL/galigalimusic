@@ -10,6 +10,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,17 +26,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.galigalimusic.data.local.AppDatabase
 import com.galigalimusic.data.remote.BilibiliApi
+import com.galigalimusic.data.repository.PlaylistRepository
 import com.galigalimusic.viewmodel.PlayerViewModel
 import com.galigalimusic.viewmodel.SearchViewModel
 import com.galigalimusic.ui.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SearchScreen(
     searchVm: SearchViewModel,
     playerVm: PlayerViewModel,
+    db: AppDatabase,
+    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = remember { PlaylistRepository(db) }
+    val playlists by repo.observePlaylists().collectAsState(initial = emptyList())
+    var addTarget by remember { mutableStateOf<BilibiliApi.Song?>(null) }
+    var newPlaylistName by remember { mutableStateOf("") }
     val query by searchVm.query.collectAsState()
     val results by searchVm.results.collectAsState()
     val suggestions by searchVm.suggestions.collectAsState()
@@ -98,7 +114,11 @@ fun SearchScreen(
                 CircularProgressIndicator()
             }
         } else if (error != null) {
-            Text("⚠️ $error", color = MaterialTheme.colorScheme.error)
+            Text(
+                "⚠️ $error",
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.clickable(onClick = onOpenSettings),
+            )
         } else if (results.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -112,6 +132,14 @@ fun SearchScreen(
                     SongRow(
                         song,
                         onClick = { playerVm.play(song) },
+                        onPlayNext = {
+                            playerVm.playNextInQueue(
+                                song.bvid, song.cid, song.title,
+                                song.author, song.coverUrl, song.durationSec,
+                            )
+                            android.widget.Toast.makeText(context, "将作为下一首播放", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        onAddToPlaylist = { addTarget = song },
                         onEnqueue = {
                             playerVm.enqueueLater(
                                 song.bvid, song.cid, song.title,
@@ -134,10 +162,57 @@ fun SearchScreen(
             }
         }
     }
+    addTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { addTarget = null },
+            title = { Text("加入歌单") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("新建歌单名称（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(onClick = {
+                        val name = newPlaylistName.trim()
+                        if (name.isNotEmpty()) scope.launch {
+                            val id = withContext(Dispatchers.IO) { repo.create(name) }
+                            withContext(Dispatchers.IO) { repo.addSong(id, target, target.cid) }
+                            newPlaylistName = ""
+                            addTarget = null
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(context, "已加入新歌单「$name」", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }) { Text("新建歌单并加入") }
+                    playlists.forEach { pl ->
+                        TextButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.addSong(pl.id, target, target.cid) }
+                                addTarget = null
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context, "已加入「${pl.title}」", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }) { Text(pl.title) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { addTarget = null }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
-private fun SongRow(song: BilibiliApi.Song, onClick: () -> Unit, onEnqueue: () -> Unit) {
+private fun SongRow(
+    song: BilibiliApi.Song,
+    onClick: () -> Unit,
+    onEnqueue: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -166,13 +241,11 @@ private fun SongRow(song: BilibiliApi.Song, onClick: () -> Unit, onEnqueue: () -
                     maxLines = 1,
                 )
             }
-            IconButton(onClick = onEnqueue) {
-                Icon(
-                    Icons.Rounded.PlaylistAdd,
-                    contentDescription = "稍后播放",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            IconButton(onClick = onPlayNext) { Text("▶", color = MaterialTheme.colorScheme.primary) }
+            IconButton(onClick = onAddToPlaylist) {
+                Icon(Icons.Rounded.PlaylistAdd, contentDescription = "加入歌单", tint = MaterialTheme.colorScheme.primary)
             }
+            IconButton(onClick = onEnqueue) { Text("＋", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

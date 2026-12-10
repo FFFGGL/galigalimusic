@@ -3,6 +3,7 @@ package com.galigalimusic.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.galigalimusic.data.remote.BilibiliApi
+import com.galigalimusic.data.remote.BiliSession
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,7 @@ class SearchViewModel : ViewModel() {
 
     fun setQuery(q: String) {
         _query.value = q
+        _error.value = null
         suggestionJob?.cancel()
         if (q.trim().length < 2) {
             _suggestions.value = emptyList()
@@ -50,12 +52,18 @@ class SearchViewModel : ViewModel() {
         val kw = _query.value.trim()
         if (kw.isEmpty()) {
             _results.value = emptyList()
-            _error.value = null
+            _error.value = "请输入歌名或粘贴 BV 号"
             nextPage = 1
             endReached = false
             return
         }
         clearSuggestions()
+        // BV 直连不依赖登录；关键词搜索必须先登录，否则匿名请求必被风控静默吞掉。
+        if (extractBvid(kw) == null && BiliSession.mid.value.isBlank()) {
+            _results.value = emptyList()
+            _error.value = "B 站匿名搜索受风控限制，请先登录（点此前往设置）"
+            return
+        }
         val generation = ++searchGeneration
         viewModelScope.launch {
             _loading.value = true
@@ -68,6 +76,7 @@ class SearchViewModel : ViewModel() {
                     _results.value = result
                     nextPage = 2
                     endReached = result.isEmpty()
+                    if (result.isEmpty()) _error.value = "没有找到结果，试试登录或换个关键词"
                 }
             } catch (e: Exception) {
                 if (generation == searchGeneration) _error.value = e.message ?: "搜索失败"

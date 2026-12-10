@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.galigalimusic.data.remote.ExternalSources
 import com.galigalimusic.viewmodel.PlayerViewModel
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,6 +31,7 @@ private data class DavEntry(
 )
 
 private val AUDIO_EXT = setOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "wma", "ape")
+private val davClient = OkHttpClient()
 
 /**
  * AList 网盘浏览：WebDAV 目录树 + 点击音频直接流播（Basic 认证随请求携带）。
@@ -61,24 +63,36 @@ fun AListScreen(
                     val req = okhttp3.Request.Builder()
                         .url(url)
                         .header("Depth", "1")
-                        .post(okhttp3.RequestBody.create(null, body))
+                        .method("PROPFIND", okhttp3.RequestBody.create(null, body))
                     ExternalSources.authHeaders(context).forEach { (k, v) -> req.header(k, v) }
-                    okhttp3.OkHttpClient().newCall(req.build()).execute().use { resp ->
+                    davClient.newCall(req.build()).execute().use { resp ->
                         if (resp.code == 401) throw IllegalStateException("认证失败：检查用户名/密码")
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                         val xml = resp.body?.string().orEmpty()
                         val out = mutableListOf<DavEntry>()
                         val rows = xml.split(Regex("<[a-zA-Z0-9]*:?response[ >]")).drop(1)
                         for (row in rows) {
-                            val href = Regex("<[a-zA-Z0-9]*:?href[^>]*>(.*?)</[a-zA-Z0-9]*:?href>")
-                                .find(row)?.groupValues?.get(1)?.let { s ->
-                                    URLDecoder.decode(s.trim().replace(Regex("^https?://[^/]+"), ""), "UTF-8")
-                                } ?: continue
-                            val isDir = row.contains(":collection") || row.contains("collection")
+                            val rawHref = Regex("<[a-zA-Z0-9]*:?href[^>]*>(.*?)</[a-zA-Z0-9]*:?href>")
+                                .find(row)?.groupValues?.get(1) ?: continue
+                            val decodedHref = URLDecoder.decode(
+                                rawHref.trim().replace(Regex("^https?://[^/]+"), ""),
+                                "UTF-8",
+                            )
+                            // href 可能带 /dav 前缀，也可能直接是相对路径；统一去掉 base 的 path 部分。
+                            val basePath = runCatching { java.net.URI(base).path }
+                                .getOrDefault("")
+                                .trimEnd('/')
+                            val rel0 = decodedHref.removePrefix(basePath)
+                            val rel = when {
+                                rel0.isEmpty() -> "/"
+                                rel0.startsWith("/") -> rel0
+                                else -> "/$rel0"
+                            }
+                            if (rel == "/" || rel.isEmpty()) continue
+                            val isDir = Regex("<[a-zA-Z0-9]*:?collection\\b", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(row)
                             val size = Regex("<[a-zA-Z0-9]*:?getcontentlength[^>]*>(\\d+)<")
                                 .find(row)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-                            val rel = href.removePrefix(base)
-                            if (rel.isEmpty() || rel == "/") continue
                             out += DavEntry(rel, isDir, size)
                         }
                         out.sortedWith(compareByDescending<DavEntry> { it.isDir }.thenBy { it.path })

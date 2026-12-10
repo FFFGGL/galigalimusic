@@ -26,7 +26,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import androidx.media3.exoplayer.offline.Download
-import com.galigalimusic.player.DownloadService
 import com.galigalimusic.player.Downloads
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +53,16 @@ class DownloadsViewModel(private val context: android.content.Context) : ViewMod
     fun retry(context: Context, download: Download) {
         viewModelScope.launch { Downloads.retry(context, download) }
     }
+
+    /** B-08：单条暂停/继续，走 Media3 sendSetStopReason，只影响该 content id */
+    fun pauseOne(context: Context, id: String) = Downloads.pauseOne(context, id)
+
+    fun resumeOne(context: Context, id: String) = Downloads.resumeOne(context, id)
+
+    /** 全局暂停/继续：仅顶部“全部”按钮与通知使用 */
+    fun pauseAll(context: Context) = Downloads.pauseAll(context)
+
+    fun resumeAll(context: Context) = Downloads.resumeAll(context)
 }
 
 /**
@@ -80,6 +89,10 @@ fun DownloadsScreen(
     // 多选删除模式
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
+    // B-18：删除确认（单条 / 批量）
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+    val globallyPaused by Downloads.globallyPaused.collectAsState()
 
     // Android 13+ 通知权限：进入下载页时顺势请求（下载完成/失败需要通知）
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -115,21 +128,14 @@ fun DownloadsScreen(
                         emptySet() else visibleDownloads.map { it.request.id }.toSet()
                 }) { Text(if (selected.size == visibleDownloads.size) "全不选" else "全选") }
                 TextButton(onClick = {
-                    vm.removeBatch(context, selected)
-                    selected = emptySet()
-                    selectionMode = false
+                    // B-18：先确认再删
+                    confirmBatchDelete = true
                 }, enabled = selected.isNotEmpty()) { Text("删除(${selected.size})") }
                 TextButton(onClick = { selectionMode = false; selected = emptySet() }) { Text("完成") }
             } else {
                 TextButton(onClick = { selectionMode = true }, enabled = downloads.isNotEmpty()) { Text("多选") }
-                TextButton(onClick = {
-                    androidx.media3.exoplayer.offline.DownloadService.sendPauseDownloads(
-                        context, DownloadService::class.java, false)
-                }) { Text("暂停") }
-                TextButton(onClick = {
-                    androidx.media3.exoplayer.offline.DownloadService.sendResumeDownloads(
-                        context, DownloadService::class.java, false)
-                }) { Text("继续") }
+                TextButton(onClick = { vm.pauseAll(context) }) { Text("暂停全部") }
+                TextButton(onClick = { vm.resumeAll(context) }) { Text("继续全部") }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -158,14 +164,17 @@ fun DownloadsScreen(
                             if (d.contentLength > 0) (d.bytesDownloaded * 100 / d.contentLength).toInt() else 0
                         else -> 0
                     }
-                    val stateText = when (d.state) {
-                        Download.STATE_COMPLETED -> "已下载 ✓"
-                        Download.STATE_DOWNLOADING -> "下载中 $percent%"
-                        Download.STATE_QUEUED -> "排队中"
-                        Download.STATE_STOPPED -> "已暂停"
-                        Download.STATE_FAILED -> "失败"
-                        Download.STATE_REMOVING -> "删除中"
-                        Download.STATE_RESTARTING -> "重启中"
+                    val stateText = when {
+                        d.state == Download.STATE_COMPLETED -> "已下载 ✓"
+                        d.state == Download.STATE_DOWNLOADING -> "下载中 $percent%"
+                        d.state == Download.STATE_STOPPED &&
+                            d.stopReason == Downloads.STOP_REASON_USER_PAUSED -> "已暂停"
+                        d.state == Download.STATE_STOPPED -> "已停止"
+                        d.state == Download.STATE_QUEUED && globallyPaused -> "已暂停（全部）"
+                        d.state == Download.STATE_QUEUED -> "排队中"
+                        d.state == Download.STATE_FAILED -> "失败"
+                        d.state == Download.STATE_REMOVING -> "删除中"
+                        d.state == Download.STATE_RESTARTING -> "重启中"
                         else -> "未知"
                     }
                     Surface(
@@ -228,9 +237,9 @@ fun DownloadsScreen(
                             }
                             if (!selectionMode) {
                                 when (d.state) {
+                                    // B-08：单条继续（清除该任务 stopReason），不再调用全局 resume
                                     Download.STATE_STOPPED -> IconButton(onClick = {
-                                        androidx.media3.exoplayer.offline.DownloadService.sendResumeDownloads(
-                                            context, DownloadService::class.java, false)
+                                        vm.resumeOne(context, key)
                                     }) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = "继续下载")
                                     }
@@ -239,15 +248,14 @@ fun DownloadsScreen(
                                     }) {
                                         Icon(Icons.Rounded.Refresh, contentDescription = "重试下载")
                                     }
-                                    Download.STATE_DOWNLOADING, Download.STATE_QUEUED -> IconButton(onClick = {
-                                        androidx.media3.exoplayer.offline.DownloadService.sendPauseDownloads(
-                                            context, DownloadService::class.java, false)
-                                    }) {
-                                        Icon(Icons.Rounded.Pause, contentDescription = "暂停下载")
-                                    }
+                                    // B-08：单条暂停（写入该任务 stopReason），不再调用全局 pause
+                                    Download.STATE_DOWNLOADING, Download.STATE_QUEUED, Download.STATE_RESTARTING ->
+                                        IconButton(onClick = { vm.pauseOne(context, key) }) {
+                                            Icon(Icons.Rounded.Pause, contentDescription = "暂停下载")
+                                        }
                                     else -> {}
                                 }
-                                IconButton(onClick = { vm.remove(context, key) }) {
+                                IconButton(onClick = { pendingDelete = key }) {
                                     Icon(Icons.Rounded.Close, contentDescription = "删除下载",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -258,5 +266,46 @@ fun DownloadsScreen(
                 item { Spacer(Modifier.height(12.dp)) }
             }
         }
+    }
+
+    // B-18：单条删除确认
+    pendingDelete?.let { key ->
+        val meta = downloads.firstOrNull { it.request.id == key }?.let { d ->
+            runCatching { org.json.JSONObject(String(d.request.data, Charsets.UTF_8)) }.getOrNull()
+        }
+        val title = meta?.optString("title").takeUnless { it.isNullOrEmpty() } ?: key
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除下载") },
+            text = { Text("确定删除「$title」的离线内容吗？删除后需要重新下载。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.remove(context, key)
+                    pendingDelete = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
+    }
+    // B-18：批量删除确认
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("批量删除") },
+            text = { Text("确定删除选中的 ${selected.size} 项离线内容吗？删除后需要重新下载。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.removeBatch(context, selected)
+                    selected = emptySet()
+                    selectionMode = false
+                    confirmBatchDelete = false
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") }
+            },
+        )
     }
 }

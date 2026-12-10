@@ -1,6 +1,7 @@
 package com.galigalimusic.ui.components
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,7 @@ import com.galigalimusic.data.remote.BilibiliApi
  * 居中实现：上下 contentPadding = 视口一半，使首/末行也能滚到中央；
  * animateScrollToItem 的 scrollOffset 把行高的一半再抬回去，让「行中心」对准视口中心。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LyricScroll(
     lyrics: List<BilibiliApi.LrcLine>,
@@ -42,6 +44,7 @@ fun LyricScroll(
     idleSize: TextUnit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    onLineLongClick: (String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val activeIndex = lyrics.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
@@ -84,7 +87,10 @@ fun LyricScroll(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSeek(line.startMs) }
+                        .combinedClickable(
+                            onClick = { onSeek(line.startMs) },
+                            onLongClick = { onLineLongClick(line.text) },
+                        )
                         .padding(vertical = 10.dp, horizontal = 8.dp),
                 )
             }

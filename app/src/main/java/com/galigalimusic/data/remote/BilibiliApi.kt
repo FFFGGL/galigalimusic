@@ -143,6 +143,16 @@ object BilibiliApi {
 
     data class SearchSuggestion(val value: String, val ref: String = "")
 
+    /** 统一 B 站错误码文案，避免把风控/权限错误说成“视频不存在”。 */
+    fun friendlyError(code: Int): String = when (code) {
+        -400 -> "请求参数有误，请检查 BV 号或关键词"
+        -403 -> "没有访问权限，请登录后再试"
+        -404 -> "视频不存在或已删除"
+        -412 -> "触发 B 站风控，请登录或稍后重试"
+        62012 -> "该视频当前不可播放或被风控，请登录或稍后重试"
+        else -> "请求失败（$code）"
+    }
+
     /** B 站搜索建议；失败时返回空，不阻塞正式搜索。 */
     suspend fun getSearchSuggestions(keyword: String): List<SearchSuggestion> =
         withContext(Dispatchers.IO) {
@@ -187,7 +197,7 @@ object BilibiliApi {
             val code = json.optInt("code", -1)
             if (code == -412) throw RiskControlException("触发 B 站风控 (-412)")
             if (code != 0) {
-                throw IllegalStateException("搜索失败 (${code}: ${json.optString("message")})")
+                throw IllegalStateException("${friendlyError(code)}：${json.optString("message")}")
             }
             val result = json.optJSONObject("data")?.optJSONArray("result")
             val songs = mutableListOf<Song>()
@@ -220,7 +230,7 @@ object BilibiliApi {
         ).execute()
         val json = JSONObject(resp.body?.string().orEmpty())
         if (json.optInt("code") != 0) {
-            throw IllegalStateException("视频不存在或不可播放 (${json.optInt("code")})")
+            throw IllegalStateException(friendlyError(json.optInt("code")))
         }
         val data = json.getJSONObject("data")
         Song(

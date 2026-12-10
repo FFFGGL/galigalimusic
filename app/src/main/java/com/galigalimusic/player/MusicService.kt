@@ -1,10 +1,13 @@
 package com.galigalimusic.player
 
+import android.net.Uri
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Binder
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.exoplayer.ExoPlayer
@@ -24,6 +27,8 @@ class MusicService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private val volumeBoost = VolumeBoostProcessor(1.0f)
+    private val equalizer = EqualizerProcessor()
+    private val delay = DelayProcessor()
 
     inner class LocalBinder : Binder() {
         fun getPlayer(): ExoPlayer = getOrCreatePlayer()
@@ -46,7 +51,7 @@ class MusicService : MediaSessionService() {
                     enableAudioTrackPlaybackParams: Boolean,
                 ): AudioSink =
                     DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(arrayOf(volumeBoost))
+                        .setAudioProcessors(arrayOf(equalizer, delay, volumeBoost))
                         .build()
             }
             // B 站 upos CDN 校验 Referer（缺失 → 403）；跨协议重定向：CDN 常 302 到真实节点
@@ -85,7 +90,17 @@ class MusicService : MediaSessionService() {
                 .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             val mediaSourceFactory =
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
-            player = ExoPlayer.Builder(this, renderersFactory, mediaSourceFactory).build()
+            player = ExoPlayer.Builder(this, renderersFactory, mediaSourceFactory)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true,
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .build()
             player?.playWhenReady = true
         }
         return player!!
@@ -93,6 +108,30 @@ class MusicService : MediaSessionService() {
 
     fun setGain(g: Float) {
         volumeBoost.setGain(g)
+    }
+
+    fun setNormalize(on: Boolean) {
+        volumeBoost.setNormalize(on)
+    }
+
+    fun setEqBands(gainsDb: FloatArray) {
+        equalizer.setBands(gainsDb)
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        equalizer.setEnabled(enabled)
+    }
+
+    fun setDelay(ms: Int, mix: Float, feedback: Float) {
+        delay.setDelay(ms, mix, feedback)
+    }
+
+    fun setDelay(ms: Long, mix: Float, feedback: Float) {
+        delay.setDelay(ms.toInt(), mix, feedback)
+    }
+
+    fun setReverbPreset(preset: String) {
+        delay.setReverbPreset(preset)
     }
 
     /** 供 UI/VM 直读播放器状态（同进程，简单可靠） */
@@ -122,9 +161,11 @@ class MusicService : MediaSessionService() {
             },
             PendingIntent.FLAG_IMMUTABLE
         )
-        session = MediaSession.Builder(this, player)
+        val builtSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+        session = builtSession
+        addSession(builtSession)
     }
 
     fun playUrl(url: String, title: String, author: String, coverUrl: String? = null, cacheKey: String? = null) {
@@ -132,6 +173,7 @@ class MusicService : MediaSessionService() {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(author)
+            .apply { if (!coverUrl.isNullOrBlank()) setArtworkUri(Uri.parse(coverUrl)) }
             .build()
         val item = MediaItem.Builder()
             .setUri(url)

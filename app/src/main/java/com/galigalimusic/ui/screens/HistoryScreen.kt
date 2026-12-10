@@ -43,6 +43,8 @@ fun HistoryScreen(
     })
     val history by vm.history.collectAsState()
     val stats by vm.stats.collectAsState()
+    // E-04：当前播放曲在列表外层只收集一次，条目内按 bvid/cid 比较，避免逐条订阅
+    val playingTrack = playerVm?.current?.collectAsState()?.value
 
     // 多选删除：长按条目进入选择模式
     var selectionMode by remember { mutableStateOf(false) }
@@ -96,8 +98,6 @@ fun HistoryScreen(
                 items(history) { item ->
                     val key = keyOf(item)
                     val isSelected = key in selected
-                    // 当前播放曲（收集而非 .value，切歌时徽标实时刷新）
-                    val playingTrack = playerVm?.current?.collectAsState()
                     // 最近优先；点击续播（重新解析播放地址），长按多选删除
                     Surface(
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -173,8 +173,8 @@ fun HistoryScreen(
                                     )
                                 }
                             }
-                            if (item.bvid == playingTrack?.value?.bvid &&
-                                item.cid == playingTrack?.value?.cid
+                            if (item.bvid == playingTrack?.bvid &&
+                                item.cid == playingTrack?.cid
                             ) {
                                 Text(
                                     "播放中",

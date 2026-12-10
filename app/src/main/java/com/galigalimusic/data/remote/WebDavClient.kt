@@ -96,6 +96,14 @@ object WebDavClient {
         }
     }
 
+    /** 下载备份文本，供设置页的云端恢复预览使用。 */
+    suspend fun downloadText(
+        baseUrl: String,
+        user: String,
+        pass: String,
+        fileName: String = BACKUP_FILE,
+    ): Result<String> = download(baseUrl, user, pass, fileName)
+
     /** 下载备份内容（文件不存在返回失败，由调用方提示） */
     suspend fun download(
         baseUrl: String,

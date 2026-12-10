@@ -171,6 +171,9 @@ object BiliSession {
         }.joinToString("; ")
     }
 
+    /** 当前会话的 CSRF token（bili_jct）；点赞/收藏/投币等写接口必须携带。 */
+    fun csrf(): String = prefs?.getString("bili_jct", "").orEmpty()
+
     fun isLoggedIn(): Boolean = _mid.value.isNotEmpty()
 
     fun logout() {

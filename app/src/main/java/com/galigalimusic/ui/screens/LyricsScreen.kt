@@ -1,5 +1,12 @@
 package com.galigalimusic.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,10 +32,13 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,14 +61,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galigalimusic.data.remote.BilibiliApi
+import com.galigalimusic.player.LyricsOverlayService
 import com.galigalimusic.ui.components.LyricScroll
 import com.galigalimusic.ui.components.LyricTwoLine
 import com.galigalimusic.ui.formatMs
+import com.galigalimusic.util.LyricsShare
 import com.galigalimusic.viewmodel.PlayerViewModel
 import com.galigalimusic.whisper.WhisperLocal
 
@@ -89,6 +102,67 @@ fun LyricsScreen(
 
     val cs = MaterialTheme.colorScheme
     val cur = current
+    val context = LocalContext.current
+    var showShareMenu by remember { mutableStateOf(false) }
+    var pendingExportText by remember { mutableStateOf("") }
+    val lrcText = remember(lyrics) { LyricsShare.toLrc(lyrics) }
+
+    // 悬浮歌词：前台服务 LyricsOverlayService（SYSTEM_ALERT_WINDOW 悬浮窗单行歌词 + 常驻通知歌词）
+    val overlayRunning by LyricsOverlayService.running.collectAsState()
+    // 当前歌词行：与双行视图同一判定（startMs <= 播放位置 + 偏移），仅在文字变化时下发
+    val overlayLine = remember(lyrics, playback.positionMs, lyricOffset) {
+        val posMs = playback.positionMs + lyricOffset
+        lyrics.lastOrNull { it.startMs <= posMs }?.text?.trim().orEmpty()
+    }
+    // 时间轴整表下推：服务侧自己按播放进度推进，离开歌词页也能继续走字
+    val overlayLines = remember(lyrics) { lyrics.map { it.text } }
+    val overlayTimes = remember(lyrics) { LongArray(lyrics.size) { lyrics[it].startMs } }
+    fun pushOverlay() {
+        LyricsOverlayService.push(
+            context = context,
+            title = cur?.title ?: "",
+            playing = playback.isPlaying,
+            lines = overlayLines,
+            times = overlayTimes,
+            positionMs = playback.positionMs,
+            offsetMs = lyricOffset,
+            fallbackLine = overlayLine,
+        )
+    }
+    var overlayWanted by remember { mutableStateOf(false) }
+    val overlayPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        // 从系统「显示在其他应用上层」授权页返回：拿到权限就直接起服务
+        val granted = Settings.canDrawOverlays(context)
+        if (granted && overlayWanted) {
+            pushOverlay()
+        } else if (overlayWanted) {
+            Toast.makeText(context, "未获得悬浮窗权限", Toast.LENGTH_SHORT).show()
+        }
+        overlayWanted = false
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 通知被拒不影响悬浮窗，服务照常只走悬浮窗 */ }
+    // 换行时补一次真实进度做锚点，其余时间由服务自己外推，避免每帧发 Intent
+    LaunchedEffect(overlayRunning, overlayLine, cur?.title, playback.isPlaying) {
+        if (overlayRunning) pushOverlay()
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null && pendingExportText.isNotEmpty()) {
+            val saved = LyricsShare.writeToSaf(context, uri, pendingExportText)
+            Toast.makeText(
+                context,
+                if (saved) "歌词已导出" else "歌词导出失败",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        pendingExportText = ""
+    }
 
     // 双行/列表模式（默认双行）与页内搜索
     var twoLineMode by remember { mutableStateOf(true) }
@@ -180,6 +254,36 @@ fun LyricsScreen(
                             else cs.onSurface,
                         )
                     }
+                    // 悬浮歌词开关：无权限先跳系统授权页，授权回来后自动启动；运行中则停止
+                    TextButton(
+                        onClick = {
+                            if (overlayRunning) {
+                                LyricsOverlayService.stop(context)
+                                return@TextButton
+                            }
+                            if (!Settings.canDrawOverlays(context)) {
+                                overlayWanted = true
+                                overlayPermLauncher.launch(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:" + context.packageName),
+                                    ),
+                                )
+                            } else {
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    notifPermLauncher.launch("android.permission.POST_NOTIFICATIONS")
+                                }
+                                pushOverlay()
+                            }
+                        },
+                    ) {
+                        Text(
+                            if (overlayRunning) "停止悬浮" else "悬浮歌词",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (overlayRunning) cs.primary else cs.onSurface,
+                        )
+                    }
+
                     // 分P 选集：仅多 P 内容显示（单P/本地/AList 无意义）
                     if (pages.size > 1) {
                         IconButton(onClick = { showPages = true }) {
@@ -190,7 +294,48 @@ fun LyricsScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.width(48.dp))
+                    Box {
+                        IconButton(
+                            onClick = { showShareMenu = true },
+                            enabled = lrcText.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = "分享或导出歌词",
+                                tint = if (lrcText.isEmpty()) cs.onSurfaceVariant.copy(alpha = 0.4f)
+                                else cs.onSurface,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showShareMenu,
+                            onDismissRequest = { showShareMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("分享歌词") },
+                                onClick = {
+                                    showShareMenu = false
+                                    LyricsShare.share(context, lrcText, cur?.title ?: "歌词")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("复制到剪贴板") },
+                                onClick = {
+                                    showShareMenu = false
+                                    LyricsShare.copyToClipboard(context, lrcText)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出为 LRC 文件") },
+                                onClick = {
+                                    showShareMenu = false
+                                    pendingExportText = lrcText
+                                    exportLauncher.launch(
+                                        LyricsShare.suggestedFileName(cur?.title ?: "歌词")
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -285,6 +430,9 @@ fun LyricsScreen(
                                 idleSize = 16.sp * fontScale,
                                 onSeek = { playerVm.seekTo(it) },
                                 modifier = Modifier.fillMaxSize(),
+                                onLineLongClick = { text ->
+                                    LyricsShare.copyToClipboard(context, text, "该行歌词已复制")
+                                },
                             )
                         }
                         Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
@@ -320,6 +468,9 @@ fun LyricsScreen(
                     idleSize = 16.sp * fontScale,
                     onSeek = { playerVm.seekTo(it) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onLineLongClick = { text ->
+                        LyricsShare.copyToClipboard(context, text, "该行歌词已复制")
+                    },
                 )
             }
 

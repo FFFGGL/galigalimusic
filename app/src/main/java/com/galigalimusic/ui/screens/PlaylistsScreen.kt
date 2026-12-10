@@ -10,8 +10,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.*
@@ -27,7 +30,9 @@ import com.galigalimusic.data.local.AppDatabase
 import com.galigalimusic.data.local.PlaylistEntity
 import com.galigalimusic.data.remote.BiliSession
 import com.galigalimusic.data.remote.BilibiliApi
+import com.galigalimusic.data.repository.ImportMode
 import com.galigalimusic.data.repository.PlaylistRepository
+import com.galigalimusic.data.repository.PreviewItem
 import com.galigalimusic.data.repository.ExternalPlaylistParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +62,12 @@ class PlaylistsViewModel(private val repo: PlaylistRepository) : ViewModel() {
     }
 
     fun delete(id: String) = viewModelScope.launch { repo.delete(id) }
+
+    /** F-01: 重命名歌单（UI 确认后调用已有 repo.rename） */
+    fun rename(id: String, title: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch { repo.rename(id, title) }
+    }
 
     private val _syncing = MutableStateFlow<Set<String>>(emptySet())
     val syncing: StateFlow<Set<String>> = _syncing
@@ -119,6 +130,36 @@ class PlaylistsViewModel(private val repo: PlaylistRepository) : ViewModel() {
             runCatching { repo.exportJson() }
                 .onSuccess(onReady)
                 .onFailure { onError(it.message ?: "导出失败") }
+        }
+    }
+
+    fun previewJson(
+        text: String,
+        onDone: (List<PreviewItem>) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        runCatching { repo.previewJson(text) }
+            .onSuccess(onDone)
+            .onFailure { onError(it.message ?: "备份解析失败") }
+    }
+
+    fun importJsonWithOptions(
+        text: String,
+        mode: ImportMode,
+        selectedTitles: Set<String>,
+        onDone: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            runCatching { repo.importJsonWithOptions(text, mode, selectedTitles) }
+                .onSuccess { (pl, songs) ->
+                    val action = if (mode == ImportMode.REPLACE) "替换" else "追加"
+                    onDone(
+                        if (pl == 0 && songs == 0) "没有可恢复的内容（所选歌单可能已存在）"
+                        else "${action}完成：$pl 个歌单 / $songs 首歌曲 ✓"
+                    )
+                }
+                .onFailure { onError("恢复失败：${it.message ?: "备份格式不对"}") }
         }
     }
 
@@ -207,6 +248,12 @@ fun PlaylistsScreen(
 
     var showCreate by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
+    var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreItems by remember { mutableStateOf<List<PreviewItem>>(emptyList()) }
+    // F-01: 溢出菜单目标与重命名/删除确认弹窗状态
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
 
     // 备份导出/导入：系统文件选择器（SAF），无需存储权限
     val context = LocalContext.current
@@ -235,9 +282,40 @@ fun PlaylistsScreen(
                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
                 }.getOrNull()
                 if (text.isNullOrEmpty()) onToast("读取文件失败")
-                else vm.importExternal(text, queryDisplayName(context, uri), onToast)
+                else if (ExternalPlaylistParser.detect(text) == ExternalPlaylistParser.ImportKind.JSON) {
+                    vm.previewJson(
+                        text = text,
+                        onDone = { items ->
+                            if (items.isEmpty()) {
+                                onToast("备份中没有可恢复的歌单")
+                            } else {
+                                pendingRestoreJson = text
+                                pendingRestoreItems = items
+                            }
+                        },
+                        onError = onToast,
+                    )
+                } else {
+                    vm.importExternal(text, queryDisplayName(context, uri), onToast)
+                }
             }
         }
+    }
+
+    // JSON 备份：先预览、勾选歌单并选择追加或替换，再写入数据库
+    pendingRestoreJson?.let { restoreJson ->
+        RestorePreviewDialog(
+            playlists = pendingRestoreItems,
+            onDismiss = {
+                pendingRestoreJson = null
+                pendingRestoreItems = emptyList()
+            },
+            onConfirm = { mode, selected ->
+                pendingRestoreJson = null
+                pendingRestoreItems = emptyList()
+                vm.importJsonWithOptions(restoreJson, mode, selected, onToast, onToast)
+            },
+        )
     }
 
     // B7：外部导入进度（m3u/清单需要联网逐条补全信息）
@@ -331,7 +409,8 @@ fun PlaylistsScreen(
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(playlists) { pl ->
+                // E-05（顺带）: 列表项稳定 key，增删/同步时复用行状态
+                items(playlists, key = { it.id }) { pl ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -375,6 +454,27 @@ fun PlaylistsScreen(
                                     else Icon(Icons.Rounded.Sync, contentDescription = "同步收藏夹")
                                 }
                             }
+                            // F-01: 溢出菜单——重命名 / 删除（删除需确认）
+                            Box {
+                                IconButton(onClick = { menuFor = pl.id }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                                }
+                                DropdownMenu(
+                                    expanded = menuFor == pl.id,
+                                    onDismissRequest = { menuFor = null },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("重命名") },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                        onClick = { menuFor = null; renameTarget = pl },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("删除") },
+                                        leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                                        onClick = { menuFor = null; deleteTarget = pl },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -401,6 +501,36 @@ fun PlaylistsScreen(
             onImport = { vm.importFav(it) },
         )
     }
+
+    // F-01: 重命名（复用 TitleInputDialog，预填当前名称）
+    renameTarget?.let { pl ->
+        TitleInputDialog(
+            title = "重命名歌单",
+            initialText = pl.title,
+            confirmLabel = "保存",
+            onDismiss = { renameTarget = null },
+            onConfirm = { name ->
+                vm.rename(pl.id, name)
+                renameTarget = null
+            },
+        )
+    }
+
+    // F-01: 删除确认——确认后才调 repo.delete
+    deleteTarget?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除歌单") },
+            text = { Text("确定删除「${pl.title}」？其中 ${counts[pl.id] ?: 0} 首曲目记录将一并移除（不影响已下载文件）。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.delete(pl.id)
+                    deleteTarget = null
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -408,8 +538,10 @@ fun TitleInputDialog(
     title: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    confirmLabel: String = "创建",
+    initialText: String = "",
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -423,9 +555,132 @@ fun TitleInputDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank()) { Text("创建") }
+            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank()) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** JSON 备份恢复预览：勾选歌单并选择追加或替换 */
+@Composable
+private fun RestorePreviewDialog(
+    playlists: List<PreviewItem>,
+    onDismiss: () -> Unit,
+    onConfirm: (ImportMode, Set<String>) -> Unit,
+) {
+    var selected by remember(playlists) {
+        mutableStateOf(playlists.map { it.title }.toSet())
+    }
+    var mode by remember { mutableStateOf(ImportMode.MERGE) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("恢复预览") },
+        text = {
+            Column {
+                Text(
+                    "共 ${playlists.size} 个歌单，选择需要恢复的内容",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = { selected = playlists.map { it.title }.toSet() }) {
+                        Text("全选")
+                    }
+                    TextButton(onClick = { selected = emptySet() }) {
+                        Text("清空")
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                ) {
+                    items(playlists) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selected = if (item.title in selected) {
+                                        selected - item.title
+                                    } else {
+                                        selected + item.title
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = item.title in selected,
+                                onCheckedChange = null,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.title, maxLines = 1)
+                                Text(
+                                    "${item.songCount} 首",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { mode = ImportMode.MERGE }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = mode == ImportMode.MERGE,
+                        onClick = { mode = ImportMode.MERGE },
+                    )
+                    Column {
+                        Text("追加恢复")
+                        Text(
+                            "保留现有歌单，同名歌单合并",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { mode = ImportMode.REPLACE }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = mode == ImportMode.REPLACE,
+                        onClick = { mode = ImportMode.REPLACE },
+                    )
+                    Column {
+                        Text("替换恢复")
+                        Text(
+                            "先清空现有歌单，再恢复所选内容",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(mode, selected) },
+                enabled = selected.isNotEmpty(),
+            ) {
+                Text("恢复")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
     )
 }
 

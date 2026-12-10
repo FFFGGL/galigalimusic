@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,9 +31,11 @@ import com.galigalimusic.data.repository.PlaylistRepository
 import com.galigalimusic.viewmodel.PlayerViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.galigalimusic.ui.formatDuration
 
 class PlaylistDetailViewModel(
@@ -91,10 +94,27 @@ fun PlaylistDetailScreen(
                     if (first == null) {
                         onToast("歌单是空的")
                     } else {
-                        playerVm.playPlaylistTrack(
-                            first.bvid, first.cid, first.title,
-                            first.author, first.coverUrl, first.durationSec,
-                        )
+                        // B-10: 播放全部——其余曲目按序加入播放队列，再播第一首；
+                        // 自然播完/切歌时 PlayerViewModel 会弹队首续播。
+                        // enqueueLater 异步落库：逐条等队列增长，保证入队顺序不乱。
+                        val rest = songs.drop(1)
+                        scope.launch {
+                            playerVm.queue.first() // 激活队列订阅，建立当前队列基准
+                            rest.forEach { s ->
+                                val before = playerVm.queue.value.size
+                                playerVm.enqueueLater(
+                                    s.bvid, s.cid, s.title,
+                                    s.author, s.coverUrl, s.durationSec,
+                                )
+                                withTimeoutOrNull(2000) {
+                                    playerVm.queue.first { it.size > before }
+                                }
+                            }
+                            playerVm.playPlaylistTrack(
+                                first.bvid, first.cid, first.title,
+                                first.author, first.coverUrl, first.durationSec,
+                            )
+                        }
                     }
                 },
             ) { Text("▶ 播放全部") }
@@ -107,7 +127,8 @@ fun PlaylistDetailScreen(
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(songs) { item ->
+                // E-05: 稳定 key = 表主键（playlistId|bvid|cid），增删/同步时复用行状态
+                items(songs, key = { "${it.playlistId}|${it.bvid}|${it.cid}" }) { item ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -139,6 +160,22 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             var downloading by remember { mutableStateOf(false) }
+                            // F-03: 下一首播放——插入队首
+                            IconButton(
+                                onClick = {
+                                    playerVm.playNextInQueue(
+                                        item.bvid, item.cid, item.title,
+                                        item.author, item.coverUrl, item.durationSec,
+                                    )
+                                    onToast("已设为下一首播放")
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SkipNext,
+                                    contentDescription = "下一首播放",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             // 稍后播放：加入队尾（skipNext / 播完自动续播时依次播放）
                             IconButton(
                                 onClick = {
