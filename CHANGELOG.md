@@ -4,6 +4,22 @@
 
 ---
 
+## v1.6.1（versionCode 17）
+
+**移除电台功能**
+
+### 移除
+- 首页「电台」整块：随机电台 / 每日 Replay 两个按钮。
+- ViewModel 中对应的 `generateRadioMix()` / `startRadio()` 与 `RadioMix` 数据结构。
+
+### 保留
+- 「最近播放」列表、历史续播、队列、播放全部等均不受影响。
+
+### 版本差异
+- versionCode 16 → 17，versionName 1.6.0 → 1.6.1。
+- 无数据库变更，可直接覆盖升级。
+
+---
 ## v1.6.0（versionCode 16）
 
 **移除网盘功能（AList / WebDAV）**

@@ -1512,28 +1512,6 @@ class PlayerViewModel(
             svc.setDelay(ms, mix, feedback)
         }
     }
-    data class RadioMix(val title: String, val tracks: List<HistoryEntity>)
-    fun generateRadioMix(author: String? = null, daily: Boolean = false): RadioMix {
-        val base = history.value.filter { !it.bvid.startsWith("ext:") }
-        val scoped = if (author.isNullOrBlank()) base else base.filter { it.author == author }
-        val seedText = if (daily) java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.getDefault()).format(java.util.Date()) else System.currentTimeMillis().toString()
-        val random = java.util.Random(seedText.hashCode().toLong())
-        val picked = scoped.distinctBy { it.bvid to it.cid }.shuffled(random).take(30)
-        return RadioMix(if (daily) "每日 Replay" else if (author.isNullOrBlank()) "随机电台" else "$author 电台", picked)
-    }
-    fun startRadio(author: String? = null, daily: Boolean = false): Int {
-        val mix = generateRadioMix(author, daily)
-        if (mix.tracks.isEmpty()) return 0
-        viewModelScope.launch {
-            queueRepo.clear()
-            mix.tracks.drop(1).forEach { item ->
-                queueRepo.append(QueueEntity(position = 0, bvid = item.bvid, cid = item.cid, title = item.title, author = item.author, coverUrl = item.coverUrl, durationSec = item.durationSec))
-            }
-            playFromHistory(mix.tracks.first())
-        }
-        return mix.tracks.size
-    }
-
 
     // ===== 歌词字号（全局，持久化；歌词页/播放页预览共用） =====
     private val _lyricFontScale = MutableStateFlow(prefs.getFloat("lyric_font_scale", 1.0f))
