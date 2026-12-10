@@ -403,6 +403,14 @@ class PlayerViewModel(
                             isPlaying = player.isPlaying,
                         )
                         _isPlaying.value = player.isPlaying
+                        // 锁屏/通知歌词：把当前这句推到系统媒体通知（国产 ROM 锁屏歌词读的就是它）
+                        runCatching {
+                            val lines = _lyrics.value
+                            val at = _playback.value.positionMs + _lyricOffsetMs.value
+                            val line = if (lines.isEmpty()) null
+                            else lines.lastOrNull { it.startMs <= at }?.text
+                            svc.updateLyricLine(line)
+                        }
                         // AB 循环：过了 B 点回 A 点（AB 生效时优先于跳尾/切集）
                         val abA = _abPointA.value
                         val abB = _abPointB.value

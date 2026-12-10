@@ -4,6 +4,34 @@
 
 ---
 
+## v1.5.7（versionCode 15）
+
+**通知栏/锁屏：切集按钮 + 锁屏歌词**
+
+### 切集按钮（修正你截图里的缺失）
+- 通知栏/锁屏的媒体控件原本只有「上一个 / 暂停 / 下一个」，且「下一个」在单曲模式下是空操作。
+  原因是播放器只有一个 MediaItem，队列由 ViewModel 管理，`seekToNext()` 对播放器本身无意义。
+- 现在用 `ForwardingPlayer` 包一层：把 `seekToNext` / `seekToPrevious` /
+  `seekToNextMediaItem` / `seekToPreviousMediaItem` 重定向到 ViewModel 的切集逻辑，
+  并让 `hasNextMediaItem` / `hasPreviousMediaItem` 恒为 true，系统才会渲染切集键。
+- 结果：通知栏与锁屏出现 **上一集 / 暂停 / 下一集** 三个按钮，点击即切分P或历史下一首；
+  车机、蓝牙耳机的媒体键（KEYCODE_MEDIA_NEXT/PREVIOUS）同样生效。
+
+### 锁屏歌词（ColorOS / MIUI 等国产 ROM）
+- 新增 `LyricNotificationProvider`：继承 media3 的 `DefaultMediaNotificationProvider`，
+  重写 `getNotificationContentText()`，把当前歌词行作为通知正文返回。
+- 播放心跳每 500ms 按播放位置算出「当前这句」，通过 `onUpdateNotification()` 刷新通知；
+  歌词未加载或开关关闭时回落到作者名，不会显示空白。
+- 设置页新增「锁屏歌词」开关（持久化），关掉后立即清空通知里的歌词行。
+- 说明：ColorOS 的锁屏歌词本质是读取媒体通知的正文并滚动展示，因此走通知正文这条链路；
+  部分 ROM 的锁屏播放器卡片读的是 MediaMetadata，若你的 ColorOS 版本不显示，
+  属于系统读取路径差异，可在系统「锁屏显示音乐信息」里确认已开启。
+
+### 版本差异
+- versionCode 14 → 15，versionName 1.5.6 → 1.5.7。
+- 无数据库变更、无新增权限，可直接覆盖升级。
+
+---
 ## v1.5.6（versionCode 14）
 
 **全面屏修正：保留状态栏与导航栏可见**

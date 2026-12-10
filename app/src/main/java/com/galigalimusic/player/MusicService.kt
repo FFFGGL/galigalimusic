@@ -41,10 +41,6 @@ class MusicService : MediaSessionService() {
         fun getService(): MusicService = this@MusicService
     }
 
-    companion object {
-        const val ACTION_LOCAL = "com.galigalimusic.LOCAL_BIND"
-    }
-
     private val binder = LocalBinder()
 
     private fun getOrCreatePlayer(): ExoPlayer {
@@ -224,8 +220,37 @@ class MusicService : MediaSessionService() {
             },
             PendingIntent.FLAG_IMMUTABLE
         )
-        val builtSession = MediaSession.Builder(this, player)
+        // 通知栏/锁屏：用定制 Provider，把当前歌词塞进副标题，并补上切集按钮
+        runCatching {
+            setMediaNotificationProvider(
+                com.galigalimusic.player.LyricNotificationProvider(this).apply {
+                    setSmallIcon(com.galigalimusic.R.drawable.ic_stat_music)
+                }
+            )
+        }
+        // 让「下一集/上一集」在系统默认通知里也生效：
+        // media3 的默认按钮调的是 Player.seekToNext()，但我们是单曲 MediaItem，直接调用是空操作。
+        // 这里包一层 ForwardingPlayer，把 seekToNext/seekToPrevious 接到 ViewModel 的切集逻辑上。
+        val forwarding = object : androidx.media3.common.ForwardingPlayer(player) {
+            override fun seekToNext() { onSkipNext?.invoke() }
+            override fun seekToNextMediaItem() { onSkipNext?.invoke() }
+            override fun seekToPrevious() { onSkipPrevious?.invoke() }
+            override fun seekToPreviousMediaItem() { onSkipPrevious?.invoke() }
+            override fun hasNextMediaItem(): Boolean = true
+            override fun hasPreviousMediaItem(): Boolean = true
+            override fun getAvailableCommands(): androidx.media3.common.Player.Commands {
+                val base = super.getAvailableCommands()
+                return base.buildUpon()
+                    .add(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT)
+                    .add(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .build()
+            }
+        }
+        val builtSession = MediaSession.Builder(this, forwarding)
             .setSessionActivity(sessionActivity)
+            .setCallback(SessionCallback())
             .build()
         session = builtSession
         addSession(builtSession)
@@ -249,6 +274,69 @@ class MusicService : MediaSessionService() {
     }
 
     fun seekTo(positionMs: Long) = getOrCreatePlayer().seekTo(positionMs)
+
+    /** 更新「当前歌词行」到锁屏/通知栏；不触发播放状态变化，只刷新通知文本 */
+    fun updateLyricLine(line: String?) {
+        if (com.galigalimusic.player.LyricLineHolder.current == line) return
+        com.galigalimusic.player.LyricLineHolder.current = line
+        // 通知副标题：MIUI / ColorOS 等国产 ROM 的锁屏歌词读的就是媒体通知正文
+        session?.let { runCatching { onUpdateNotification(it) } }
+    }
+
+    /** 切集回调：由 MainActivity 把 ViewModel 的 skipNext/skipPrevious 挂上来 */
+    companion object {
+        @Volatile
+        var onSkipNext: (() -> Unit)? = null
+
+        @Volatile
+        var onSkipPrevious: (() -> Unit)? = null
+
+        const val ACTION_LOCAL = "com.galigalimusic.LOCAL_BIND"
+    }
+
+    /**
+     * 会话回调：注册「上一集 / 下一集」两个自定义命令 + 通知栏按钮。
+     * Media3 默认只在播放列表多项时显示切歌键，我们单曲 MediaItem，所以要自己补。
+     */
+    private inner class SessionCallback : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val prevCmd = androidx.media3.session.SessionCommand(
+                com.galigalimusic.player.PlayerCommands.CMD_PREV, android.os.Bundle.EMPTY
+            )
+            val nextCmd = androidx.media3.session.SessionCommand(
+                com.galigalimusic.player.PlayerCommands.CMD_NEXT, android.os.Bundle.EMPTY
+            )
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(prevCmd)
+                .add(nextCmd)
+                .build()
+
+            // 不再自建 CommandButton：ForwardingPlayer 已把 seekToNext/seekToPrevious 接上，
+            // media3 默认就会渲染 上一集 / 暂停 / 下一集 三个按钮，避免出现两套重复图标。
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: androidx.media3.session.SessionCommand,
+            args: android.os.Bundle,
+        ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.SessionResult> {
+            when (customCommand.customAction) {
+                com.galigalimusic.player.PlayerCommands.CMD_PREV -> onSkipPrevious?.invoke()
+                com.galigalimusic.player.PlayerCommands.CMD_NEXT -> onSkipNext?.invoke()
+            }
+            return com.google.common.util.concurrent.Futures.immediateFuture(
+                androidx.media3.session.SessionResult(androidx.media3.session.SessionResult.RESULT_SUCCESS)
+            )
+        }
+    }
 
     /** 当前播放器的 audio session id，供频谱可视化器（Visualizer）挂载 */
     fun audioSessionId(): Int = runCatching { getOrCreatePlayer().audioSessionId }.getOrDefault(0)

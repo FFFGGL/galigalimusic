@@ -66,6 +66,7 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
     val amoledManual by ThemeEngine.amoledManual.collectAsState()
     val animBgEnabled by ThemeEngine.animatedBackground.collectAsState()
     val spectrumOn by ThemeEngine.spectrumVisualizer.collectAsState()
+    var lockLyrics by remember { mutableStateOf(com.galigalimusic.player.LyricLineHolder.enabled) }
     val recordAudioLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -245,6 +246,20 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
                     subtitle = "播放页缓慢漂移的主题色光斑（不占权限、开销低）",
                     checked = animBgEnabled,
                     onChecked = { ThemeEngine.setAnimatedBackground(it) },
+                )
+                SettingSwitch(
+                    title = "锁屏歌词",
+                    subtitle = "把当前歌词推到系统媒体通知，锁屏/通知栏可见（ColorOS·MIUI 等）",
+                    checked = lockLyrics,
+                    onChecked = {
+                        lockLyrics = it
+                        com.galigalimusic.player.LyricLineHolder.setEnabled(context, it)
+                        if (!it) {
+                            runCatching {
+                                com.galigalimusic.PlaybackConnection.service.value?.updateLyricLine(null)
+                            }
+                        }
+                    },
                 )
                 SettingSwitch(
                     title = "频谱可视化器",

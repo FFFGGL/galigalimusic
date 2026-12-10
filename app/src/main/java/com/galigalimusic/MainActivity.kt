@@ -96,6 +96,8 @@ class MainActivity : ComponentActivity() {
         com.galigalimusic.data.remote.BiliSession.init(applicationContext)
         // 主题设置（动态取色/AMOLED 纯黑/定时）加载持久化值
         com.galigalimusic.ui.theme.ThemeEngine.init(applicationContext)
+        // 锁屏歌词开关（读持久化值）
+        com.galigalimusic.player.LyricLineHolder.init(applicationContext)
         lifecycleScope.launch {
             com.galigalimusic.data.remote.BiliSession.warmUp()
         }
@@ -142,6 +144,10 @@ class MainActivity : ComponentActivity() {
                     applicationContext,
                 ) as T
         })[PlayerViewModel::class.java]
+
+        // 通知栏/锁屏的「上一集 / 下一集」按钮 → 复用 ViewModel 的切集逻辑
+        MusicService.onSkipNext = { playerViewModel.skipNext() }
+        MusicService.onSkipPrevious = { playerViewModel.skipPrevious() }
 
         setContent {
             GaligaliMusicTheme {
