@@ -11,6 +11,8 @@
     <!-- DownloadService 声明了 foregroundServiceType="dataSync"，targetSdk 34+ 必须配套声明，否则启动服务抛 SecurityException -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 频谱可视化器：Android 的 Visualizer 强制要求录音权限（系统限制，只用于读取本应用自己的音频输出） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 悬浮歌词：SYSTEM_ALERT_WINDOW 为特殊权限，运行时跳系统授权页（ACTION_MANAGE_OVERLAY_PERMISSION） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 

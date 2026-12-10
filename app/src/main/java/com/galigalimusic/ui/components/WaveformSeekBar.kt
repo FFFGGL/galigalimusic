@@ -39,6 +39,8 @@ fun WaveformSeekBar(
     modifier: Modifier = Modifier,
     /** 用于生成稳定波形的种子（一般传 bvid|cid），不同曲目形状不同 */
     seed: String = "",
+    /** 真实峰值数组（0..1）。非空时用它渲染，为空回落到按种子生成的伪波形 */
+    peaks: FloatArray? = null,
     enabled: Boolean = true,
     barCount: Int = 56,
     onSeekPreview: (Float) -> Unit = {},
@@ -47,14 +49,26 @@ fun WaveformSeekBar(
     val played = MaterialTheme.colorScheme.primary
     val unplayed = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
 
-    // 波形种子：字符串 hash 决定整体「起伏形状」，每根柱子再加一点正弦扰动
-    val heights = remember(seed, barCount) {
-        val base = abs(seed.hashCode()).toLong()
-        FloatArray(barCount) { i ->
-            val n = (base * 31 + i * 2654435761L) and 0x7fffffff
-            val r1 = ((n % 1000) / 1000f)              // 0..1 伪随机
-            val wave = 0.5f + 0.5f * sin(i * 0.55f + (base % 17))
-            (0.18f + 0.82f * (0.62f * r1 + 0.38f * wave)).coerceIn(0.15f, 1f)
+    // 波形：优先用真实峰值（按 barCount 重采样），否则按种子生成稳定伪波形
+    val heights = remember(seed, barCount, peaks) {
+        val real = peaks
+        if (real != null && real.isNotEmpty()) {
+            FloatArray(barCount) { i ->
+                val from = (i.toDouble() / barCount * real.size).toInt()
+                val to = (((i + 1).toDouble() / barCount * real.size).toInt())
+                    .coerceIn(from + 1, real.size)
+                var mx = 0f
+                for (k in from until to) if (real[k] > mx) mx = real[k]
+                mx.coerceIn(0.06f, 1f)
+            }
+        } else {
+            val base = abs(seed.hashCode()).toLong()
+            FloatArray(barCount) { i ->
+                val n = (base * 31 + i * 2654435761L) and 0x7fffffff
+                val r1 = ((n % 1000) / 1000f)
+                val wave = 0.5f + 0.5f * sin(i * 0.55f + (base % 17))
+                (0.18f + 0.82f * (0.62f * r1 + 0.38f * wave)).coerceIn(0.15f, 1f)
+            }
         }
     }
 

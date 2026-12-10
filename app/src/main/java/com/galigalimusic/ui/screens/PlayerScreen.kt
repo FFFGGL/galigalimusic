@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import com.galigalimusic.ui.theme.ThemeEngine
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -170,6 +171,13 @@ fun PlayerScreen(
                 )
             ),
     ) {
+        // namida 风格动画背景：缓慢漂移的强调色光斑，垫在封面模糊层下
+        val animBgEnabled by ThemeEngine.animatedBackground.collectAsState()
+        com.galigalimusic.ui.components.AnimatedBackground(
+            accent = cs.primary,
+            enabled = animBgEnabled,
+        )
+
         // 封面模糊铺底（namida 风格）：整屏一层高度虚化的封面，
         // 让播放页有「沉浸在封面颜色里」的氛围，而不是纯色渐变。
         // 只在有封面时绘制，且透明度压到 0.28，保证文字对比度不被吃掉。
@@ -362,11 +370,15 @@ fun PlayerScreen(
             }
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val wide = this.maxWidth >= 840.dp
-                if (maxWidth >= 840.dp) {
+                val wideWidth = this.maxWidth
+                if (wideWidth >= 840.dp) {
                   Box(modifier = Modifier.fillMaxWidth()) {
+                    // namida 风格大屏播放页：三栏（封面信息 / 控制+波形 / 队列），
+                    // ≥1200dp 才出第三栏，840~1200dp 用两栏。
+                    val triple = wideWidth >= 1200.dp
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         PlayerMainContent(
@@ -378,7 +390,7 @@ fun PlayerScreen(
                             onOpenSkipDialog = { showSkipDialog = true },
                             onOpenPages = { showPages = true },
                             style = pageStyle,
-                            modifier = Modifier.weight(0.92f),
+                            modifier = Modifier.weight(if (triple) 0.85f else 0.92f),
                         )
                         PlayerBottomSection(
                             playerVm = playerVm,
@@ -392,8 +404,11 @@ fun PlayerScreen(
                             onOpenLyrics = onOpenLyrics,
                             lyricHeight = pageStyle.lyricHeight(wide = wide),
                             style = pageStyle,
-                            modifier = Modifier.weight(1.08f),
+                            modifier = Modifier.weight(if (triple) 1.0f else 1.08f),
                         )
+                        if (triple) {
+                            QueuePane(playerVm = playerVm, cs = cs, modifier = Modifier.weight(0.8f))
+                        }
                     }
                     if (danmakuOn && isBiliTrack && danmakuPool.isNotEmpty()) {
                         DanmakuOverlay(
@@ -1263,6 +1278,7 @@ private fun PlayerBottomSection(
     val recognizeMsg by playerVm.recognizeMsg.collectAsState()
     val fontScale by playerVm.lyricFontScale.collectAsState()
     val currentForRecognize by playerVm.current.collectAsState()
+    val waveformPeaks by playerVm.waveform.collectAsState()
     val canRecognize = (currentForRecognize?.cid ?: 0L) > 0L
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -1290,10 +1306,25 @@ private fun PlayerBottomSection(
             ?: if (playback.durationMs > 0) {
                 (playback.positionMs.toFloat() / playback.durationMs).coerceIn(0f, 1f)
             } else 0f
-        // namida 风格波形进度条（伪波形，按曲目 seed 稳定生成；拖动/点按可 seek）
+        // namida 风格频谱可视化器（可选，需录音权限）
+        val spectrumEnabled by ThemeEngine.spectrumVisualizer.collectAsState()
+        if (spectrumEnabled) {
+            val sessionId = runCatching {
+                com.galigalimusic.PlaybackConnection.service.value?.audioSessionId() ?: 0
+            }.getOrDefault(0)
+            com.galigalimusic.ui.components.SpectrumVisualizer(
+                audioSessionId = sessionId,
+                enabled = spectrumEnabled,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+
+        // namida 风格波形进度条（真实峰值优先，未算完时按曲目 seed 生成伪波形；拖动/点按可 seek）
         com.galigalimusic.ui.components.WaveformSeekBar(
             progress = sliderValue,
             seed = (currentForRecognize?.bvid ?: "") + "|" + (currentForRecognize?.cid ?: 0L),
+            peaks = waveformPeaks,
+            barCount = 140,
             enabled = playback.durationMs > 0,
             onSeekPreview = { f ->
                 if (playback.durationMs > 0) onSeekingChange(f)
@@ -2012,3 +2043,100 @@ private fun DanmakuOverlay(
     }
 }
 
+/** 大屏播放页第三栏：播放队列。点击切歌，长按删除，顶部清空。 */
+@androidx.compose.runtime.Composable
+private fun QueuePane(
+    playerVm: PlayerViewModel,
+    cs: androidx.compose.material3.ColorScheme,
+    modifier: Modifier = Modifier,
+) {
+    val queue by playerVm.queue.collectAsState()
+    Column(modifier = modifier.fillMaxHeight()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "播放队列",
+                style = MaterialTheme.typography.titleSmall,
+                color = cs.primary,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${queue.size} 首",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            if (queue.isNotEmpty()) {
+                Text(
+                    "清空",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { playerVm.clearQueue() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+        if (queue.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "队列是空的\n在歌曲/歌单上选「下一首播放」即可加入",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        } else {
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(420.dp),
+            ) {
+                items(queue, key = { it.id }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { playerVm.playQueueItem(item) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AsyncImage(
+                            model = item.coverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                item.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                item.author,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = { playerVm.removeFromQueue(item.id) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Rounded.Close,
+                                contentDescription = "移除",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

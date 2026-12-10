@@ -250,6 +250,9 @@ class MusicService : MediaSessionService() {
 
     fun seekTo(positionMs: Long) = getOrCreatePlayer().seekTo(positionMs)
 
+    /** 当前播放器的 audio session id，供频谱可视化器（Visualizer）挂载 */
+    fun audioSessionId(): Int = runCatching { getOrCreatePlayer().audioSessionId }.getOrDefault(0)
+
     override fun onBind(intent: Intent?): android.os.IBinder? {
         // 应用内本地绑定走自定义 action；系统媒体会话（通知/锁屏）交由父类处理
         if (intent?.action == ACTION_LOCAL) return binder

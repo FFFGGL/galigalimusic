@@ -13,6 +13,7 @@ import com.galigalimusic.data.repository.MusicRepository
 import com.galigalimusic.data.repository.QueueRepository
 import com.galigalimusic.whisper.WhisperLocal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,57 @@ class PlayerViewModel(
 
     private val _playback = MutableStateFlow(Playback())
     val playback: StateFlow<Playback> = _playback
+
+    /**
+     * 真实波形峰值（长度 = WaveformStore.BUCKETS，0..1）。
+     * null = 还没算出来 / 算不出来，UI 回落到伪波形。
+     * 算出来后按曲目 key 缓存，切回来直接命中，不重复解码。
+     */
+    private val _waveform = MutableStateFlow<FloatArray?>(null)
+    val waveform: StateFlow<FloatArray?> = _waveform
+
+    private var waveformJob: Job? = null
+
+    /** 后台解码当前曲目算真实波形；ext 音源用本地文件，B 站音源用播放缓存连续段。 */
+    private fun launchWaveformCompute(cur: Current) {
+        waveformJob?.cancel()
+        val key = "${cur.bvid}|${cur.cid}"
+        _waveform.value = com.galigalimusic.player.WaveformStore.cached(appContext, key)
+        if (_waveform.value != null) return
+        waveformJob = viewModelScope.launch(Dispatchers.IO) {
+            // 给播放缓存一点时间写入；连续缓存足够长（约 30 秒码率）再算
+            var result: FloatArray? = null
+            if (cur.bvid.startsWith("ext:")) {
+                val uri = cur.bvid.removePrefix("ext:")
+                val path = runCatching {
+                    if (uri.startsWith("file://")) android.net.Uri.parse(uri).path
+                    else if (uri.startsWith("/")) uri else null
+                }.getOrNull()
+                if (path != null) {
+                    result = com.galigalimusic.player.WaveformStore.computeFromFile(
+                        appContext, key, java.io.File(path)
+                    )
+                }
+            } else {
+                // 边播边缓存：刚起播时缓存还很短，算不出完整波形。
+                // 每 4 秒重试一次，最多约 2 分钟，等缓存攒够再算。
+                var attempt = 0
+                while (result == null && attempt < 30 && isActive) {
+                    result = com.galigalimusic.player.WaveformStore.computeFromCache(
+                        appContext, key, minBytes = 2L * 1024 * 1024
+                    )
+                    if (result == null) {
+                        delay(4000)
+                        attempt++
+                        if (_current.value?.bvid != cur.bvid || _current.value?.cid != cur.cid) return@launch
+                    }
+                }
+            }
+            if (result != null && _current.value?.bvid == cur.bvid && _current.value?.cid == cur.cid) {
+                _waveform.value = result
+            }
+        }
+    }
 
     /** 当前视频的分P 列表（单P 视频为 1 项或空） */
     private val _pages = MutableStateFlow<List<BilibiliApi.VideoPage>>(emptyList())
@@ -1102,6 +1154,7 @@ class PlayerViewModel(
         }
         val pseudoBvid = "ext:$uri"
         _current.value = Current(title, author, coverUrl ?: "", pseudoBvid, 0L, "")
+        launchWaveformCompute(_current.value!!)
         _lyricOffsetMs.value = prefs.getLong("lyric_offset_${pseudoBvid}_0", 0L)
         _lyrics.value = emptyList()
         _lyricsSource.value = null
@@ -1190,6 +1243,7 @@ class PlayerViewModel(
         playJob = viewModelScope.launch {
         _resolving.value = true
         _current.value = Current(title, author, coverUrl, bvid, cid, pageLabel)
+        launchWaveformCompute(_current.value!!)
         _lyricOffsetMs.value = prefs.getLong("lyric_offset_${bvid}_${cid}", 0L)
         _lyrics.value = emptyList()
         _lyricsSource.value = null
@@ -1232,6 +1286,7 @@ class PlayerViewModel(
                 _abPointA.value = null
                 _abPointB.value = null
                 _current.value = Current(title, author, coverUrl, bvid, cid, pageLabel)
+                launchWaveformCompute(_current.value!!)
                 _isPlaying.value = true
                 // 歌词：文件缓存优先（官方字幕 > 本地识别）→ B 站 AI 字幕 → LRCLIB。
                 // 网络类异常在这里吞掉：播放已经开始了，断网不能把 UI 状态清掉

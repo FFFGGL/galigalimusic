@@ -49,7 +49,15 @@ object ThemeEngine {
     /** 当前是否生效（每分钟由主题层重算；UI 直接读这个） */
     val amoledActive = MutableStateFlow(false)
 
+    /** 动画背景（namida 风格的缓慢漂移光斑）；关掉则用静态渐变 */
+    val animatedBackground = MutableStateFlow(true)
+
+    /** 频谱可视化器（需要录音权限读取本应用音频输出） */
+    val spectrumVisualizer = MutableStateFlow(false)
+
     private const val PREFS = "theme_prefs"
+    private const val KEY_ANIM_BG = "animated_background"
+    private const val KEY_SPECTRUM = "spectrum_visualizer"
     private const val KEY_DYNAMIC = "dynamic"
     private const val KEY_MANUAL_ACCENT = "manual_accent"
     private const val KEY_AMOLED = "amoled_manual"
@@ -72,6 +80,8 @@ object ThemeEngine {
         amoledSchedOn.value = p.getBoolean(KEY_SCHED_ON, false)
         amoledSchedStart.value = p.getInt(KEY_SCHED_START, 22)
         amoledSchedEnd.value = p.getInt(KEY_SCHED_END, 6)
+        animatedBackground.value = p.getBoolean(KEY_ANIM_BG, true)
+        spectrumVisualizer.value = p.getBoolean(KEY_SPECTRUM, false)
         recomputeAmoled(currentHour())
     }
 
@@ -88,6 +98,16 @@ object ThemeEngine {
             ?.putInt(KEY_MANUAL_ACCENT, color.toArgb())
             ?.putBoolean(KEY_DYNAMIC, false)
             ?.apply()
+    }
+
+    fun setSpectrumVisualizer(on: Boolean) {
+        spectrumVisualizer.value = on
+        prefs?.edit()?.putBoolean(KEY_SPECTRUM, on)?.apply()
+    }
+
+    fun setAnimatedBackground(on: Boolean) {
+        animatedBackground.value = on
+        prefs?.edit()?.putBoolean(KEY_ANIM_BG, on)?.apply()
     }
 
     fun setAmoledManual(on: Boolean) {

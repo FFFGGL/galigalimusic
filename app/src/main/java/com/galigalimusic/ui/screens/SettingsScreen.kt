@@ -64,6 +64,18 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
     val manualAccent by ThemeEngine.manualAccent.collectAsState()
     // C10：AMOLED 纯黑状态
     val amoledManual by ThemeEngine.amoledManual.collectAsState()
+    val animBgEnabled by ThemeEngine.animatedBackground.collectAsState()
+    val spectrumOn by ThemeEngine.spectrumVisualizer.collectAsState()
+    val recordAudioLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            ThemeEngine.setSpectrumVisualizer(false)
+        }
+    }
+    val requestRecordAudio = {
+        runCatching { recordAudioLauncher.launch(android.Manifest.permission.RECORD_AUDIO) }
+    }
     val amoledSchedOn by ThemeEngine.amoledSchedOn.collectAsState()
     val amoledSchedStart by ThemeEngine.amoledSchedStart.collectAsState()
     val amoledSchedEnd by ThemeEngine.amoledSchedEnd.collectAsState()
@@ -227,6 +239,22 @@ fun SettingsScreen(db: com.galigalimusic.data.local.AppDatabase) {
                     }
                     Spacer(Modifier.height(10.dp))
                 }
+                // namida 风格：动画背景 + 频谱可视化器
+                SettingSwitch(
+                    title = "动画背景",
+                    subtitle = "播放页缓慢漂移的主题色光斑（不占权限、开销低）",
+                    checked = animBgEnabled,
+                    onChecked = { ThemeEngine.setAnimatedBackground(it) },
+                )
+                SettingSwitch(
+                    title = "频谱可视化器",
+                    subtitle = "播放页显示实时音频频谱（需要麦克风权限读取本应用输出）",
+                    checked = spectrumOn,
+                    onChecked = { on ->
+                        ThemeEngine.setSpectrumVisualizer(on)
+                        if (on) requestRecordAudio()
+                    },
+                )
                 // C10：AMOLED 纯黑 + 定时启用
                 SettingSwitch(
                     title = "AMOLED 纯黑",
